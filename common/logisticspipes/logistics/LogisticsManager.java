@@ -20,6 +20,7 @@ import javax.annotation.Nonnull;
 
 import net.minecraft.world.item.ItemStack;
 
+import logisticspipes.interfaces.routing.IAdditionalTargetInformation;
 import logisticspipes.interfaces.routing.ICraftItems;
 import logisticspipes.interfaces.routing.IFilter;
 import logisticspipes.interfaces.routing.IProvideItems;
@@ -27,6 +28,8 @@ import logisticspipes.items.LogisticsFluidContainer;
 import logisticspipes.logisticspipes.IRoutedItem;
 import logisticspipes.logisticspipes.IRoutedItem.TransportMode;
 import logisticspipes.modules.LogisticsModule;
+import logisticspipes.modules.ModuleCrafter;
+import logisticspipes.modules.ModuleSatellite;
 import logisticspipes.pipefxhandlers.Particles;
 import logisticspipes.pipes.PipeItemsCraftingLogistics;
 import logisticspipes.pipes.PipeItemsProviderLogistics;
@@ -141,6 +144,33 @@ public class LogisticsManager implements ILogisticsManager {
 			return null;
 		}
 		return reply;
+	}
+
+	/**
+	 * Check before extracting an active order. A full crafting/satellite input must
+	 * leave the remainder at its source, rather than spill into a default route.
+	 * Other request destinations historically have no sink reply (Request Table).
+	 */
+	public static int getActiveDeliveryLimit(@Nonnull ItemStack stack, @Nonnull IRouter destination,
+			IAdditionalTargetInformation targetInfo) {
+		LogisticsModule module = destination.getLogisticsModule();
+		CoreRoutedPipe pipe = destination.getPipe();
+		if (pipe == null || !pipe.isEnabled()) return 0;
+		// Active chassis orders belong to a particular module, including its sneaky
+		// insertion side. Do not let another module advertise space on its behalf.
+		if (pipe instanceof PipeLogisticsChassis chassis
+				&& targetInfo instanceof PipeLogisticsChassis.ChassiTargetInformation target) {
+			module = chassis.getSubModule(target.getModuleSlot());
+		}
+		if (module instanceof ModuleCrafter || module instanceof ModuleSatellite) {
+			// Until the first type arrives, its reserved empty slots cannot safely
+			// be advertised for another type. Separate Infuser inputs still work.
+			if (pipe.hasOtherItemsOnRoute(ItemIdentifier.get(stack))) return 0;
+			SinkReply reply = module.sinksItem(stack, ItemIdentifier.get(stack), -1, 0, false, true, false);
+			return reply == null ? 0 : Math.max(0, reply.maxNumberOfItems);
+		}
+		SinkReply reply = canSink(stack, destination, null, true, ItemIdentifier.get(stack), null, true, false, false);
+		return reply == null ? Integer.MAX_VALUE : Math.max(0, reply.maxNumberOfItems);
 	}
 
 	/**

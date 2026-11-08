@@ -49,16 +49,16 @@ public class ModuleSatellite extends LogisticsModule {
 
 	private int spaceFor(@Nonnull ItemStack stack, ItemIdentifier item, boolean includeInTransit) {
 		final IPipeServiceProvider service = Objects.requireNonNull(_service);
+		int onRoute = includeInTransit ? service.countOnRoute(item) : 0;
+		ItemStack probe = stack.copy();
+		probe.setCount((int) Math.min(Integer.MAX_VALUE, (long) onRoute + item.getMaxStackSize()));
 		int count = service.getAvailableAdjacent().inventories().stream()
 				.map(neighbor -> LPNeighborTileEntityKt.sneakyInsertion(neighbor).from(getUpgradeManager()))
 				.map(LPNeighborTileEntityKt::getInventoryUtil)
 				.filter(Objects::nonNull)
-				.map(util -> util.roomForItem(stack))
+				.map(util -> util.roomForItem(probe))
 				.reduce(Integer::sum).orElse(0);
-		if (includeInTransit) {
-			count -= service.countOnRoute(item);
-		}
-		return count;
+		return Math.max(0, count - onRoute);
 	}
 
 	@Override

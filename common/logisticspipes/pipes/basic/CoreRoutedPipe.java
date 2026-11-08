@@ -235,11 +235,7 @@ public abstract class CoreRoutedPipe extends CoreUnroutedPipe
 
 	@Override
 	public void queueRoutedItem(IRoutedItem routedItem, Direction from) {
-		if (from == null) {
-			throw new NullPointerException();
-		}
-		_sendQueue.addLast(new Triplet<>(routedItem, from, ItemSendMode.Normal));
-		sendQueueChanged(false);
+		queueRoutedItem(routedItem, from, ItemSendMode.Normal);
 	}
 
 	public void queueRoutedItem(IRoutedItem routedItem, @Nonnull Direction from, ItemSendMode mode) {
@@ -247,6 +243,8 @@ public abstract class CoreRoutedPipe extends CoreUnroutedPipe
 			throw new NullPointerException();
 		}
 		_sendQueue.addLast(new Triplet<>(routedItem, from, mode));
+		// Reserve capacity immediately, including multiple senders in one tick.
+		trackDestination(routedItem);
 		sendQueueChanged(false);
 	}
 
@@ -266,19 +264,8 @@ public abstract class CoreRoutedPipe extends CoreUnroutedPipe
 
 		transport.injectItem(routedItem, from.getOpposite());
 
-		IRouter r = SimpleServiceLocator.routerManager.getServerRouter(routedItem.getDestination());
-		if (r != null) {
-			CoreRoutedPipe pipe = r.getCachedPipe();
-			if (pipe != null) {
-				pipe.notifyOfSend(routedItem.getInfo());
-			}
-			// If the destination pipe's chunk is currently unloaded, getCachedPipe() returns null.
-			// That's fine: the item still travels through the loaded portion of the network, and
-			// when it arrives at the destination pipe's BlockEntity (which reloads with its chunk)
-			// normal delivery takes over. We just skip the in-transit bookkeeping for that pipe —
-			// the send queue's timeout (see _inTransitToMe prune in updateEntity) catches any
-			// permanently-orphaned items.
-		} // should not be able to send to a non-existing router
+		// Also covers send queues restored from NBT. Registration is idempotent.
+		trackDestination(routedItem);
 		// router.startTrackingRoutedItem((RoutedEntityItem) routedItem.getTravelingItem());
 		spawnParticle(Particles.OrangeParticle, 2);
 		stat_lifetime_sent++;
@@ -286,8 +273,16 @@ public abstract class CoreRoutedPipe extends CoreUnroutedPipe
 		updateStats();
 	}
 
+	private void trackDestination(IRoutedItem routedItem) {
+		IRouter router = SimpleServiceLocator.routerManager.getServerRouter(routedItem.getDestination());
+		if (router != null) {
+			CoreRoutedPipe pipe = router.getCachedPipe();
+			if (pipe != null) pipe.notifyOfSend(routedItem.getInfo());
+		}
+	}
+
 	private void notifyOfSend(ItemRoutingInformation routedItem) {
-		_inTransitToMe.add(routedItem);
+		if (!_inTransitToMe.contains(routedItem)) _inTransitToMe.add(routedItem);
 		//LogisticsPipes.log.info("Sending: "+routedItem.getIDStack().getItem().getFriendlyName());
 	}
 
@@ -1302,6 +1297,11 @@ public abstract class CoreRoutedPipe extends CoreUnroutedPipe
 				}
 			}
 		}
+	}
+
+	/** Different ingredients may compete for the same empty machine input slot. */
+	public boolean hasOtherItemsOnRoute(ItemIdentifier item) {
+		return _inTransitToMe.stream().anyMatch(info -> !info.getItem().getItem().equals(item));
 	}
 
 	@Override

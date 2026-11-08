@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/) where practical.
 
 ## [Unreleased]
 
+### Fixed
+- Active Provider and Crafting deliveries wait at the source when Crafting/Satellite machine inputs are full, and cap partial batches to free input space.
+- Queued shipments reserve destination capacity immediately; dispatch does not count them twice, and machine consumption is reflected without waiting for the inventory cache.
+
 ## [0.0.4] - 2026-10-13
 
 Last feature release for Minecraft 1.20.1 (Forge 47, runs on Forge and

@@ -6,7 +6,7 @@ allprojects { afterEvaluate { p ->
  dependsOn "generateReobfMappings"
  doLast {
  def inputJar = p.file(p.findProperty("pipezTestJar") ?: "../instances/Create_x_Mekanism/mods/pipez-forge-1.20.1-1.2.26.jar")
- def outputJar = p.file("run-gametest/mods/pipez-test.jar")
+ def outputJar = p.file(p.findProperty("pipezTestOutput") ?: "run-gametest/mods/pipez-test.jar")
         def trCl = new URLClassLoader(
                 configurations.tinyRemapper.files.collect { it.toURI().toURL() } as URL[],
                 ClassLoader.systemClassLoader.parent
@@ -56,6 +56,27 @@ allprojects { afterEvaluate { p ->
         } finally {
             TinyRemapper.getMethod('finish').invoke(remapper)
             OCP.getMethod('close').invoke(consumer)
+        }
+
+        // Production mods such as Mekanism also ship SRG access transformers.
+        // TinyRemapper remaps class files, but not these text member references.
+        def memberNames = [:]
+        tinyMappings.eachLine { line ->
+            def columns = line.split('\t')
+            if (columns.length == 5 && (columns[1] == 'f' || columns[1] == 'm')) {
+                memberNames[columns[4]] = columns[3]
+            }
+        }
+        def zipFs = java.nio.file.FileSystems.newFileSystem(outputJar.toPath(), (ClassLoader) null)
+        try {
+            def at = zipFs.getPath('/META-INF/accesstransformer.cfg')
+            if (java.nio.file.Files.exists(at)) {
+                def original = java.nio.file.Files.readString(at)
+                def mapped = original.replaceAll(/\b[fm]_\d+_\b/) { name -> memberNames[name] ?: name }
+                java.nio.file.Files.writeString(at, mapped)
+            }
+        } finally {
+            zipFs.close()
         }
  }
  }

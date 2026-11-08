@@ -319,18 +319,12 @@ public class ModuleProvider extends LogisticsModule implements SneakyDirection, 
 				service.getItemOrderManager().sendFailed();
 				return 0;
 			}
-			SinkReply reply = LogisticsManager
-					.canSink(stack.makeNormalStack(), dRtr, null, true, stack.getItem(), null, true, false);
-			boolean deferSend = false;
-			if (reply != null) {// some pipes are not aware of the space in the adjacent inventory, so they return null
-				if (reply.maxNumberOfItems < wanted) {
-					wanted = reply.maxNumberOfItems;
-					if (wanted <= 0) {
-						service.getItemOrderManager().deferSend();
-						return 0;
-					}
-					deferSend = true;
-				}
+			int capacity = LogisticsManager.getActiveDeliveryLimit(stack.makeNormalStack(), dRtr, info);
+			boolean deferSend = capacity < wanted;
+			wanted = Math.min(wanted, capacity);
+			if (wanted <= 0) {
+				service.getItemOrderManager().deferSend();
+				return 0;
 			}
 			if (!service.canUseEnergy(wanted * neededEnergy())) {
 				return -1;

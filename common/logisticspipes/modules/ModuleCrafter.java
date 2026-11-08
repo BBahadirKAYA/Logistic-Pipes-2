@@ -220,29 +220,17 @@ public class ModuleCrafter extends LogisticsModule
 	}
 
 	protected int spaceFor(@Nonnull ItemStack stack, ItemIdentifier item, boolean includeInTransit) {
-		Pair<String, ItemIdentifier> key = new Pair<>("spaceFor", item);
 		final IPipeServiceProvider service = _service;
 		if (service == null) return 0;
-		Object cache = service.getCacheHolder().getCacheFor(CacheTypes.Inventory, key);
-		int onRoute = 0;
-		if (includeInTransit) {
-			onRoute = service.countOnRoute(item);
-		}
-		if (cache != null) {
-			return ((Integer) cache) - onRoute;
-		}
-
-		if (includeInTransit) {
-			stack = stack.copy();
-			stack.grow(onRoute);
-		}
+		int onRoute = includeInTransit ? service.countOnRoute(item) : 0;
+		// Probe enough room for the already reserved items plus the next stack.
+		// Do not cache this: machines consume inputs without an LP inventory event.
+		ItemStack probe = stack.copy();
+		probe.setCount((int) Math.min(Integer.MAX_VALUE, (long) onRoute + item.getMaxStackSize()));
 		final ISlotUpgradeManager upgradeManager = Objects.requireNonNull(getUpgradeManager());
-		final ItemStack finalStack = stack;
-		final Integer count = AdjacentUtilKt.sneakyInventoryUtils(service.getAvailableAdjacent(), upgradeManager)
-				.stream().map(invUtil -> invUtil.roomForItem(finalStack)).reduce(Integer::sum).orElse(0);
-
-		service.getCacheHolder().setCache(CacheTypes.Inventory, key, count);
-		return count - onRoute;
+		int count = AdjacentUtilKt.sneakyInventoryUtils(service.getAvailableAdjacent(), upgradeManager)
+				.stream().map(invUtil -> invUtil.roomForItem(probe)).reduce(Integer::sum).orElse(0);
+		return Math.max(0, count - onRoute);
 	}
 
 
@@ -898,6 +886,15 @@ public class ModuleCrafter extends LogisticsModule
 					.peekAtTopRequest(ResourceType.CRAFTING, ResourceType.EXTRA); // fetch but not remove.
 			int maxToSend = Math.min(itemsLeft, nextOrder.getResource().stack.getStackSize());
 			maxToSend = Math.min(nextOrder.getResource().getItem().getMaxStackSize(), maxToSend);
+			if (nextOrder.getDestination() != null) {
+				maxToSend = Math.min(maxToSend, LogisticsManager.getActiveDeliveryLimit(
+						nextOrder.getResource().stack.makeNormalStack(), nextOrder.getDestination().getRouter(),
+						nextOrder.getInformation()));
+				if (maxToSend <= 0) {
+					service.getItemOrderManager().deferSend();
+					break;
+				}
+			}
 			// retrieve the new crafted items
 			ItemStack extracted = ItemStack.EMPTY;
 			NeighborTileEntity<BlockEntity> adjacent = null; // there has to be at least one adjacentCrafter at this point; adjacent wont stay null
