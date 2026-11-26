@@ -466,6 +466,41 @@ public class CraftingBatchGameTests {
 		});
 	}
 
+
+	/** The middle branch cannot receive iron until the deepest steel branch
+	 * progresses. It must not veto the lower consumer that can drain steel.
+	 */
+	@GameTest(template = "empty", timeoutTicks = 100)
+	public static void blockedIntermediateTierCannotVetoDeepestConsumerRelief(GameTestHelper h) {
+		var f = fixture(h, LPRegistries.CRAFTER.get(), LPItems.pipeCrafting.get());
+		table(f).matrix.setItem(0, new ItemStack(Items.IRON_INGOT));
+		f.inventory().setItem(0, new ItemStack(Items.IRON_INGOT, 64));
+		for (int i = 1; i < 18; i++) f.inventory().setItem(i, new ItemStack(Items.GOLD_INGOT, 64));
+		var consumerPos = new BlockPos(4, 2, 3); h.setBlock(consumerPos, LPRegistries.CRAFTER.get());
+		var consumer = pipe(h, consumerPos.above(), LPItems.pipeCrafting.get());
+		var consumerTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(consumerPos);
+		consumerTable.matrix.setItem(0, new ItemStack(Items.IRON_INGOT)); consumerTable.matrix.setItem(1, new ItemStack(Items.SHIELD));
+		for (int i = 1; i < 18; i++) consumerTable.inv.setItem(i, new ItemStack(Items.SHIELD));
+		var middlePos = new BlockPos(0, 2, 4); h.setBlock(middlePos, Blocks.FURNACE);
+		var middleTarget = pipe(h, middlePos.above(), LPItems.pipeCrafting.get());
+		h.runAfterDelay(10, () -> {
+			var group = new logisticspipes.routing.order.RequestOrderPriority();
+			var deepest = order(f.first(), f.target(), Items.IRON_INGOT, 64, plan(f.target(), stack(Items.IRON_INGOT, 1)));
+			var middle = order(f.first(), middleTarget, Items.IRON_INGOT, 64, plan(middleTarget, stack(Items.IRON_INGOT, 1)));
+			var consumePlan = plan(consumer, stack(Items.IRON_INGOT, 1), stack(Items.SHIELD, 1));
+			var relief = order(f.second(), consumer, Items.IRON_INGOT, 64, consumePlan);
+			group.register(deepest, 9, f.first().getRouterId()); group.register(middle, 7, f.first().getRouterId()); group.register(relief, 5, f.second().getRouterId());
+			var output = f.target().getItemOrderManager().addOrder(stack(Items.SHIELD, 64), (IRequestItems) consumer, ResourceType.CRAFTING, null);
+			output.setCraftingBatchPlan(consumePlan); group.register(output, 8, f.target().getRouterId());
+			h.assertTrue(limit(middleTarget, middle.getCraftingBatchPlan(), Items.IRON_INGOT) > 0, "middle branch must have spare physical input room");
+			h.assertFalse(middle.canSend(), "unrelated intermediate branch bypasses deepest input");
+			h.assertTrue(relief.canSend(), "blocked middle tier vetoes consumer that can drain deepest tier");
+			for (int i = 8; i < 18; i++) consumerTable.inv.setItem(i, ItemStack.EMPTY);
+			h.assertFalse(relief.canSend(), "normal deepest-first priority not restored when the output can drain");
+			h.succeed();
+		});
+	}
+
 	private static int count(Container inventory, Item item) {
 		int total = 0;
 		for (int i = 0; i < inventory.getContainerSize(); i++) if (inventory.getItem(i).is(item)) total += inventory.getItem(i).getCount();

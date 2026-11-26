@@ -46,11 +46,25 @@ public final class RequestOrderPriority {
 			LogisticsItemOrder other = entry.order().get();
 			return other == null || other.isFinished() || other.getAmount() <= 0;
 		});
+		int deepest = depth;
+		for (Entry entry : sameItem) deepest = Math.max(deepest, entry.depth());
+		boolean blocked = false;
+		boolean relief = false;
 		for (Entry entry : sameItem) {
 			LogisticsItemOrder other = entry.order().get();
-			if (other != null && entry.depth() > depth && !relievesBackpressure(other, order, capacities)) return false;
+			// Intermediate tiers are themselves held by the deepest tier. Letting
+			// them veto a consumer that can drain that tier creates a second-order
+			// deadlock (e.g. steel iron -> alloy iron -> cube iron).
+			if (other != null && entry.depth() == deepest && deepest > depth) {
+				blocked = true;
+				if (capacity(other, capacities) > 0) return false;
+				// When all highest-tier branches are full, draining any one of
+				// them is progress. Requiring one consumer to drain every disjoint
+				// branch would deadlock otherwise independent machines.
+				if (!relief && relievesBackpressure(other, order, capacities)) relief = true;
+			}
 		}
-		return true;
+		return !blocked || relief;
 	}
 
 	private static int capacity(LogisticsItemOrder order) {
