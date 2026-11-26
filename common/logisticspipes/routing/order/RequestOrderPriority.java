@@ -53,7 +53,7 @@ public final class RequestOrderPriority {
 	private static int capacity(LogisticsItemOrder order) {
 		if (order.getRouter() == null) return Integer.MAX_VALUE;
 		return LogisticsManager.getActiveDeliveryLimit(order.getResource().stack.makeNormalStack(),
-				order.getRouter(), order.getInformation());
+				order.getRouter(), order.getInformation(), order.getCraftingBatchPlan());
 	}
 
 	/** A full producer can need an input at its downstream consumer to drain.

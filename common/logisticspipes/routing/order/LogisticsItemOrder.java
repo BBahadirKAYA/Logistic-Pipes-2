@@ -12,6 +12,9 @@ public class LogisticsItemOrder extends LogisticsOrder {
 
 	private RequestOrderPriority requestPriority;
 	private int requestDepth;
+	@Getter
+	@lombok.Setter
+	private logisticspipes.request.CraftingBatchPlan craftingBatchPlan;
 
 	void setRequestPriority(RequestOrderPriority priority, int depth) {
 		requestPriority = priority;

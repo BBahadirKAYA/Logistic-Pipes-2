@@ -107,6 +107,13 @@ public abstract class LogisticsModule implements IStore, ILPCCTypeHolder, Proper
 		return this.positionInt;
 	}
 
+	/** Live insertion surfaces, including this module's sneaky side. */
+	public logisticspipes.request.CraftingBatchPlan.InputAccess getCraftingInputAccess() {
+		if (!(_service instanceof logisticspipes.pipes.basic.CoreRoutedPipe pipe)) return null;
+		return logisticspipes.request.CraftingBatchPlan.InputAccess.capture(pipe, slot == ModulePositionType.SLOT ? positionInt : -1,
+				_service.getAvailableAdjacent(), getUpgradeManager());
+	}
+
 	@Override
 	public void readFromNBT(@Nonnull CompoundTag tag) {
 		PropertyHolder.readFromNBT(tag, this);

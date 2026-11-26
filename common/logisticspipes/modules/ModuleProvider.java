@@ -325,7 +325,8 @@ public class ModuleProvider extends LogisticsModule implements SneakyDirection, 
 				service.getItemOrderManager().sendFailed();
 				return 0;
 			}
-			int capacity = LogisticsManager.getActiveDeliveryLimit(stack.makeNormalStack(), dRtr, info);
+			int capacity = LogisticsManager.getActiveDeliveryLimit(stack.makeNormalStack(), dRtr, info,
+					pending == null ? null : pending.getCraftingBatchPlan());
 			boolean deferSend = capacity < wanted;
 			wanted = Math.min(wanted, capacity);
 			if (wanted <= 0) {

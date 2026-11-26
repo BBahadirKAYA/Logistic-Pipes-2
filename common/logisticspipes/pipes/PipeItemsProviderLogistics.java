@@ -169,6 +169,6 @@ public class PipeItemsProviderLogistics extends CoreRoutedPipe implements IProvi
 
 	@Override
 	public double getLoadFactor() {
-		return (_orderItemManager.totalAmountCountInAllOrders() + 63) / 64.0;
+		return (getItemOrderManager().totalAmountCountInAllOrders() + 63) / 64.0;
 	}
 }

@@ -890,7 +890,7 @@ public class ModuleCrafter extends LogisticsModule
 			if (nextOrder.getDestination() != null) {
 				maxToSend = Math.min(maxToSend, LogisticsManager.getActiveDeliveryLimit(
 						nextOrder.getResource().stack.makeNormalStack(), nextOrder.getDestination().getRouter(),
-						nextOrder.getInformation()));
+						nextOrder.getInformation(), nextOrder.getCraftingBatchPlan()));
 				if (maxToSend <= 0) {
 					service.getItemOrderManager().deferSend();
 					break;
@@ -1257,6 +1257,10 @@ public class ModuleCrafter extends LogisticsModule
 	}
 
 	public static class CraftingChassisInformation extends ChassiTargetInformation {
+
+		@Getter
+		@lombok.Setter
+		private transient logisticspipes.request.CraftingBatchPlan craftingBatchPlan;
 
 		@Getter
 		private final int craftingSlot;

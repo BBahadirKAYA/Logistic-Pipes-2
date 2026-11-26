@@ -54,6 +54,7 @@ public class RequestTreeNode {
 	private Set<LogisticsOrderManager<?, ?>> usedExtrasFromManager = new HashSet<LogisticsOrderManager<?, ?>>();
 	private ICraftingTemplate lastCrafterTried = null;
 	private int promiseAmount = 0;
+	private CraftingBatchPlan craftingBatchPlan;
 
 	protected RequestTreeNode(IResource requestType, RequestTreeNode parentNode, EnumSet<ActiveRequestType> requestFlags, IAdditionalTargetInformation info) {
 		this(null, requestType, parentNode, requestFlags, info);
@@ -292,6 +293,9 @@ public class RequestTreeNode {
 			IOrderInfoProvider result = promise.fullFill(requestType, info);
 			if (result instanceof LogisticsItemOrder order) {
 				priority.register(order, depth, promise.getProvider().getRouter().getSimpleID());
+				order.setCraftingBatchPlan(craftingBatchPlan != null ? craftingBatchPlan
+						: info instanceof logisticspipes.modules.ModuleCrafter.CraftingChassisInformation target
+						? target.getCraftingBatchPlan() : null);
 			}
 			if (result != null) {
 				list.add(result);
@@ -572,6 +576,8 @@ public class RequestTreeNode {
 
 			return generateRequestTreeFor(workSetsAvailable, template);
 		}
+		CraftingBatchPlan batchPlan = CraftingBatchPlan.create(template, workSetsAvailable);
+		for (RequestTreeNode node : lastNodes) node.craftingBatchPlan = batchPlan;
 		byproducts.addAll(new ArrayList<>(template.getByproducts(workSetsAvailable)));
 		return workSetsAvailable;
 	}
@@ -580,11 +586,13 @@ public class RequestTreeNode {
 		//and try it
 		ArrayList<RequestTreeNode> newChildren = new ArrayList<>();
 		if (workSets > 0) {
+			CraftingBatchPlan batchPlan = CraftingBatchPlan.create(template, workSets);
 			//now set the amounts
 			List<Pair<IResource, IAdditionalTargetInformation>> stacks = template.getComponents(workSets);
 			boolean failed = false;
 			for (Pair<IResource, IAdditionalTargetInformation> stack : stacks) {
 				RequestTreeNode node = new RequestTreeNode(template, stack.getValue1(), this, RequestTree.defaultRequestFlags, stack.getValue2());
+				node.craftingBatchPlan = batchPlan;
 				newChildren.add(node);
 				if (!node.isDone()) {
 					failed = true;

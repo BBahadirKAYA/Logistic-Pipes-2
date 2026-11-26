@@ -1300,6 +1300,17 @@ public abstract class CoreRoutedPipe extends CoreUnroutedPipe
 	}
 
 	/** Different ingredients may compete for the same empty machine input slot. */
+	public java.util.Map<ItemIdentifier, Integer> getCraftingInputReservations(int moduleSlot) {
+		java.util.Map<ItemIdentifier, Integer> reserved = new java.util.HashMap<>();
+		for (ItemRoutingInformation info : _inTransitToMe) {
+			if (moduleSlot >= 0 && (!(info.targetInfo instanceof logisticspipes.pipes.PipeLogisticsChassis.ChassiTargetInformation target)
+					|| target.getModuleSlot() != moduleSlot)) continue;
+			reserved.merge(info.getItem().getItem(), info.getItem().getStackSize(), Integer::sum);
+		}
+		return reserved;
+	}
+
+	/** Different ingredients may compete for the same empty machine input slot. */
 	public boolean hasOtherItemsOnRoute(ItemIdentifier item) {
 		return _inTransitToMe.stream().anyMatch(info -> !info.getItem().getItem().equals(item));
 	}

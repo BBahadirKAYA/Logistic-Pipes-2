@@ -153,6 +153,11 @@ public class LogisticsManager implements ILogisticsManager {
 	 */
 	public static int getActiveDeliveryLimit(@Nonnull ItemStack stack, @Nonnull IRouter destination,
 			IAdditionalTargetInformation targetInfo) {
+		return getActiveDeliveryLimit(stack, destination, targetInfo, null);
+	}
+
+	public static int getActiveDeliveryLimit(@Nonnull ItemStack stack, @Nonnull IRouter destination,
+			IAdditionalTargetInformation targetInfo, logisticspipes.request.CraftingBatchPlan batchPlan) {
 		LogisticsModule module = destination.getLogisticsModule();
 		CoreRoutedPipe pipe = destination.getPipe();
 		if (pipe == null || !pipe.isEnabled()) return 0;
@@ -165,9 +170,16 @@ public class LogisticsManager implements ILogisticsManager {
 		if (module instanceof ModuleCrafter || module instanceof ModuleSatellite) {
 			// Until the first type arrives, its reserved empty slots cannot safely
 			// be advertised for another type. Separate Infuser inputs still work.
-			if (pipe.hasOtherItemsOnRoute(ItemIdentifier.get(stack))) return 0;
+			if (batchPlan == null && pipe.hasOtherItemsOnRoute(ItemIdentifier.get(stack))) return 0;
 			SinkReply reply = module.sinksItem(stack, ItemIdentifier.get(stack), -1, 0, false, true, false);
-			return reply == null ? 0 : Math.max(0, reply.maxNumberOfItems);
+			int physical = reply == null ? 0 : Math.max(0, reply.maxNumberOfItems);
+			if (batchPlan != null) {
+				int batchLimit = batchPlan.getDeliveryLimit(stack, module, targetInfo);
+				if (batchLimit >= 0) return Math.min(physical, batchLimit);
+			}
+			// Special inventory adapters without a Forge view retain conservative
+			// cross-type serialization rather than advertising unreserved slots.
+			return pipe.hasOtherItemsOnRoute(ItemIdentifier.get(stack)) ? 0 : physical;
 		}
 		SinkReply reply = canSink(stack, destination, null, true, ItemIdentifier.get(stack), null, true, false, false);
 		return reply == null ? Integer.MAX_VALUE : Math.max(0, reply.maxNumberOfItems);
