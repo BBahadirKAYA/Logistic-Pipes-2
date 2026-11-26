@@ -883,7 +883,8 @@ public class ModuleCrafter extends LogisticsModule
 		while (itemsLeft > 0 && stacksLeft > 0 && (service.getItemOrderManager()
 				.hasOrders(ResourceType.CRAFTING, ResourceType.EXTRA))) {
 			LogisticsItemOrder nextOrder = service.getItemOrderManager()
-					.peekAtTopRequest(ResourceType.CRAFTING, ResourceType.EXTRA); // fetch but not remove.
+					.peekAtTopSendableRequest(ResourceType.CRAFTING, ResourceType.EXTRA);
+			if (nextOrder == null) break;
 			int maxToSend = Math.min(itemsLeft, nextOrder.getResource().stack.getStackSize());
 			maxToSend = Math.min(nextOrder.getResource().getItem().getMaxStackSize(), maxToSend);
 			if (nextOrder.getDestination() != null) {

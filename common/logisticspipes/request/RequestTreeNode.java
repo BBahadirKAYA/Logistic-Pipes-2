@@ -34,6 +34,8 @@ import logisticspipes.routing.ServerRouter;
 import logisticspipes.routing.order.IOrderInfoProvider;
 import logisticspipes.routing.order.IOrderInfoProvider.ResourceType;
 import logisticspipes.routing.order.LinkedLogisticsOrderList;
+import logisticspipes.routing.order.LogisticsItemOrder;
+import logisticspipes.routing.order.RequestOrderPriority;
 import logisticspipes.routing.order.LogisticsOrderManager;
 import logisticspipes.utils.tuples.Pair;
 
@@ -278,12 +280,19 @@ public class RequestTreeNode {
 	}
 
 	protected LinkedLogisticsOrderList fullFill() {
+		return fullFill(new RequestOrderPriority(), 0);
+	}
+
+	private LinkedLogisticsOrderList fullFill(RequestOrderPriority priority, int depth) {
 		LinkedLogisticsOrderList list = new LinkedLogisticsOrderList();
 		for (RequestTreeNode subNode : subRequests) {
-			list.getSubOrders().add(subNode.fullFill());
+			list.getSubOrders().add(subNode.fullFill(priority, depth + 1));
 		}
 		for (IPromise promise : promises) {
 			IOrderInfoProvider result = promise.fullFill(requestType, info);
+			if (result instanceof LogisticsItemOrder order) {
+				priority.register(order, depth);
+			}
 			if (result != null) {
 				list.add(result);
 			}

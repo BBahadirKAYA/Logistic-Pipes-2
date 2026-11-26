@@ -179,7 +179,8 @@ public class ModuleProvider extends LogisticsModule implements SneakyDirection, 
 			if (firstOrder == null) {
 				firstOrder = order;
 			}
-			order = service.getItemOrderManager().peekAtTopRequest(ResourceType.PROVIDER);
+			order = service.getItemOrderManager().peekAtTopSendableRequest(ResourceType.PROVIDER);
+			if (order == null) break;
 			int sent = sendStack(order.getResource().stack, itemsLeft, order.getDestination().getRouter().getSimpleID(),
 					order.getInformation());
 			if (sent < 0) {
@@ -294,6 +295,11 @@ public class ModuleProvider extends LogisticsModule implements SneakyDirection, 
 	public int sendStack(ItemIdentifierStack stack, int maxCount, int destination, IAdditionalTargetInformation info) {
 		final IPipeServiceProvider service = _service;
 		if (service == null) return -1;
+		LogisticsItemOrder pending = service.getItemOrderManager().peekAtTopRequest(ResourceType.PROVIDER);
+		if (pending != null && !pending.canSend()) {
+			service.getItemOrderManager().deferSend();
+			return 0;
+		}
 
 		ItemIdentifier item = stack.getItem();
 

@@ -52,6 +52,35 @@ public class LogisticsItemOrderManager extends LogisticsOrderManager<LogisticsIt
 		super.sendFailed();
 	}
 
+	/** Select eligible work without hiding blocked orders from hasOrders/removal. */
+	public LogisticsItemOrder peekAtTopSendableRequest(ResourceType... types) {
+		List<ResourceType> accepted = java.util.Arrays.asList(types);
+		LogisticsItemOrder selected = null;
+		for (LogisticsItemOrder order : _orders) {
+			if (order.getType() == ResourceType.EXTRA && hasRealOrderFor(order)) continue;
+			if (accepted.contains(order.getType()) && order.canSend()) {
+				selected = order;
+				break;
+			}
+		}
+		if (selected == null) return null;
+		// addLast keeps extras behind real orders of the same item. Respect that
+		// invariant and bound rotations if the selected extra cannot reach front.
+		int remaining = _orders.size();
+		while (_orders.getFirst() != selected && remaining-- > 0) deferSend();
+		if (_orders.getFirst() != selected) return null;
+		selected.setInProgress(true);
+		return selected;
+	}
+
+	private boolean hasRealOrderFor(LogisticsItemOrder extra) {
+		for (LogisticsItemOrder order : _orders) {
+			if (order.getType() != ResourceType.EXTRA
+					&& order.getResource().getIdentifier().equals(extra.getResource().getIdentifier())) return true;
+		}
+		return false;
+	}
+
 	public LogisticsItemOrder addOrder(ItemIdentifierStack stack, IRequestItems requester, ResourceType type, IAdditionalTargetInformation info) {
 		LogisticsItemOrder order = new LogisticsItemOrder(new DictResource(stack, null), requester, type, info);
 		_orders.addLast(order);

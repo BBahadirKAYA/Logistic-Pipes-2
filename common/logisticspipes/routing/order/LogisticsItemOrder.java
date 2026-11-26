@@ -10,6 +10,18 @@ import logisticspipes.utils.item.ItemIdentifierStack;
 
 public class LogisticsItemOrder extends LogisticsOrder {
 
+	private RequestOrderPriority requestPriority;
+	private int requestDepth;
+
+	void setRequestPriority(RequestOrderPriority priority, int depth) {
+		requestPriority = priority;
+		requestDepth = depth;
+	}
+
+	public boolean canSend() {
+		return requestPriority == null || requestPriority.canSend(this, requestDepth);
+	}
+
 	public LogisticsItemOrder(DictResource item, IRequestItems destination, ResourceType type, IAdditionalTargetInformation info) {
 		super(type, info);
 		if (item == null) {
