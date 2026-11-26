@@ -291,7 +291,7 @@ public class RequestTreeNode {
 		for (IPromise promise : promises) {
 			IOrderInfoProvider result = promise.fullFill(requestType, info);
 			if (result instanceof LogisticsItemOrder order) {
-				priority.register(order, depth);
+				priority.register(order, depth, promise.getProvider().getRouter().getSimpleID());
 			}
 			if (result != null) {
 				list.add(result);

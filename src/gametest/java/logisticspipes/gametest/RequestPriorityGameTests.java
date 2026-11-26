@@ -291,4 +291,90 @@ public class RequestPriorityGameTests {
 					})).thenSucceed();
 		});
 	}
+
+	/** Reproduces the live tablet/cube circular wait with two real LP tables.
+	 * Shields model non-stackable tablets; test-only recipes exercise getOutput.
+	 */
+	@GameTest(template = "empty", timeoutTicks = 300)
+	public static void fullProducerDrainsThroughConsumerMissingSharedInput(GameTestHelper helper) {
+		var lowPos = new BlockPos(0, 3, 1);
+		var highPos = new BlockPos(2, 3, 1);
+		var sourcePos = new BlockPos(4, 3, 1);
+		var low = (PipeItemsCraftingLogistics) pipe(helper, lowPos, LPItems.pipeCrafting.get());
+		var high = (PipeItemsCraftingLogistics) pipe(helper, highPos, LPItems.pipeCrafting.get());
+		var source = (PipeItemsProviderLogistics) pipe(helper, sourcePos, LPItems.pipeProvider.get());
+		var sink = pipe(helper, new BlockPos(2, 3, 3), LPItems.pipeRequest.get());
+		var network = new ArrayList<CoreRoutedPipe>(List.of(low, high, source, sink));
+		for (var pos : List.of(new BlockPos(1, 3, 1), new BlockPos(3, 3, 1), new BlockPos(2, 3, 2))) {
+			network.add(pipe(helper, pos, LPItems.pipeBasic.get()));
+		}
+		helper.setBlock(lowPos.below(), logisticspipes.LPRegistries.CRAFTER.get());
+		helper.setBlock(highPos.below(), logisticspipes.LPRegistries.CRAFTER.get());
+		helper.setBlock(sourcePos.below(), Blocks.BARREL);
+		helper.setBlock(new BlockPos(2, 2, 3), Blocks.BARREL);
+		var lowTable = (logisticspipes.blocks.crafting.LogisticsCraftingTableTileEntity) helper.getBlockEntity(lowPos.below());
+		var highTable = (logisticspipes.blocks.crafting.LogisticsCraftingTableTileEntity) helper.getBlockEntity(highPos.below());
+		var stock = (BarrelBlockEntity) helper.getBlockEntity(sourcePos.below());
+		var result = (BarrelBlockEntity) helper.getBlockEntity(new BlockPos(2, 2, 3));
+		helper.setBlock(new BlockPos(1, 3, 2), LPBlocks.powerJunction.get());
+		helper.setBlock(new BlockPos(1, 3, 3), logisticspipes.LPRegistries.CREATIVE_POWER_SOURCE.get());
+		lowTable.matrix.setItem(0, new ItemStack(Items.REDSTONE));
+		lowTable.matrix.setItem(1, new ItemStack(Items.GOLD_INGOT));
+		lowTable.inv.setItem(0, new ItemStack(Items.REDSTONE, 64));
+		for (int i = 1; i < 18; i++) lowTable.inv.setItem(i, new ItemStack(Items.GOLD_INGOT, 64));
+		highTable.matrix.setItem(0, new ItemStack(Items.REDSTONE));
+		highTable.matrix.setItem(1, new ItemStack(Items.SHIELD));
+		for (int i = 1; i < 18; i++) highTable.inv.setItem(i, new ItemStack(Items.SHIELD));
+		stock.setItem(0, new ItemStack(Items.REDSTONE, 8));
+		low.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE));
+		low.getDummyInventory().setItem(1, new ItemStack(Items.GOLD_INGOT));
+		low.getDummyInventory().setItem(9, new ItemStack(Items.SHIELD));
+		high.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE));
+		high.getDummyInventory().setItem(1, new ItemStack(Items.SHIELD));
+		high.getDummyInventory().setItem(9, new ItemStack(Items.DIAMOND));
+		for (var p : network) p.setEnabled(false);
+		helper.runAfterDelay(35, () -> {
+			for (int pass = 0; pass < 4; pass++) for (var p : network) p.getRouter().update(true, p);
+			for (var p : network) if (p != source) p.setEnabled(true);
+			var group = new RequestOrderPriority();
+			var lowInput = source.getItemOrderManager().addOrder(stack(Items.REDSTONE, 4), low, ResourceType.PROVIDER, null);
+			var highInput = source.getItemOrderManager().addOrder(stack(Items.REDSTONE, 4), high, ResourceType.PROVIDER, null);
+			var tablets = low.getItemOrderManager().addOrder(stack(Items.SHIELD, 4), high, ResourceType.CRAFTING, null);
+			var cubes = high.getItemOrderManager().addOrder(stack(Items.DIAMOND, 4), (IRequestItems) sink, ResourceType.CRAFTING, null);
+			group.register(lowInput, 4, source.getRouterId());
+			group.register(highInput, 3, source.getRouterId());
+			group.register(tablets, 3, low.getRouterId());
+			group.register(cubes, 2, high.getRouterId());
+			helper.assertTrue(logisticspipes.logistics.LogisticsManager.getActiveDeliveryLimit(new ItemStack(Items.REDSTONE), low.getRouter(), null) == 0, "producer input should be full");
+			helper.assertTrue(logisticspipes.logistics.LogisticsManager.getActiveDeliveryLimit(new ItemStack(Items.SHIELD), high.getRouter(), null) == 0, "consumer should be full of non-stackable intermediates");
+			helper.assertTrue(highInput.canSend(), "shared ingredient cannot drain blocked downstream consumer");
+			// If the producer can drain normally, strict lower-stage priority returns.
+			highTable.inv.setItem(17, ItemStack.EMPTY);
+			helper.assertFalse(highInput.canSend(), "relaxed priority without a capacity-blocked output");
+			highTable.inv.setItem(17, new ItemStack(Items.SHIELD));
+			// Manually drive provider under no-energy mode; crafting uses its own
+			// real ticks and the table's configured zero test power cost below.
+			int previousCost = Configs.LOGISTICS_CRAFTING_TABLE_POWER_USAGE;
+			// Drive provider explicitly; real power also permits transport and crafting between checks.
+			helper.runAfterDelay(230, () -> org.apache.logging.log4j.LogManager.getLogger("LPPriorityTest").info(
+					"backpressure state: lowInput={} highInput={} tablets={} cubes={} source={} lowInv={} highInv={} result={}",
+					lowInput.getAmount(), highInput.getAmount(), tablets.getAmount(), cubes.getAmount(), stock.getItem(0), lowTable.inv, highTable.inv, result.getItem(0)));
+			helper.succeedWhen(() -> {
+				Configs.LOGISTICS_CRAFTING_TABLE_POWER_USAGE = 0;
+				try {
+					withoutPower(() -> {
+						source.getLogisticsModule().tick();
+						low.enabledUpdateEntity(); high.enabledUpdateEntity();
+					});
+				} finally {
+					Configs.LOGISTICS_CRAFTING_TABLE_POWER_USAGE = previousCost;
+				}
+				int count = 0;
+				for (int i = 0; i < result.getContainerSize(); i++) if (result.getItem(i).is(Items.DIAMOND)) count += result.getItem(i).getCount();
+				helper.assertTrue(count == 4, "full two-table chain still stalled; delivered " + count);
+				helper.assertTrue(lowInput.isFinished() && highInput.isFinished() && tablets.isFinished() && cubes.isFinished(), "orders remain after draining chain");
+			});
+		});
+	}
+
 }

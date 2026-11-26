@@ -2,10 +2,14 @@ package logisticspipes.routing.order;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import logisticspipes.logistics.LogisticsManager;
+import logisticspipes.routing.order.IOrderInfoProvider.ResourceType;
 import logisticspipes.utils.item.ItemIdentifier;
 
 /** Server-thread-only reservations shared by all senders of one request tree. */
@@ -14,10 +18,19 @@ public final class RequestOrderPriority {
 	private record Entry(WeakReference<LogisticsItemOrder> order, int depth) {}
 
 	private final Map<ItemIdentifier, List<Entry>> orders = new HashMap<>();
+	private final Map<Integer, List<WeakReference<LogisticsItemOrder>>> craftingOutputs = new HashMap<>();
 
 	public void register(LogisticsItemOrder order, int depth) {
+		register(order, depth, -1);
+	}
+
+	public void register(LogisticsItemOrder order, int depth, int sourceRouterId) {
 		orders.computeIfAbsent(order.getResource().getItem(), ignored -> new ArrayList<>())
 				.add(new Entry(new WeakReference<>(order), depth));
+		if (order.getType() == ResourceType.CRAFTING && sourceRouterId >= 0) {
+			craftingOutputs.computeIfAbsent(sourceRouterId, ignored -> new ArrayList<>())
+					.add(new WeakReference<>(order));
+		}
 		order.setRequestPriority(this, depth);
 	}
 
@@ -32,8 +45,46 @@ public final class RequestOrderPriority {
 		});
 		for (Entry entry : sameItem) {
 			LogisticsItemOrder other = entry.order().get();
-			if (other != null && entry.depth() > depth) return false;
+			if (other != null && entry.depth() > depth && !relievesBackpressure(other, order)) return false;
 		}
 		return true;
+	}
+
+	private static int capacity(LogisticsItemOrder order) {
+		if (order.getRouter() == null) return Integer.MAX_VALUE;
+		return LogisticsManager.getActiveDeliveryLimit(order.getResource().stack.makeNormalStack(),
+				order.getRouter(), order.getInformation());
+	}
+
+	/** A full producer can need an input at its downstream consumer to drain.
+	 * Example: full tablet table -> cube table full of tablets, missing redstone.
+	 * Keep ordinary full-machine reservations; only relax an actual chain of
+	 * capacity-blocked crafting outputs within this same request.
+	 */
+	private boolean relievesBackpressure(LogisticsItemOrder deeper, LogisticsItemOrder candidate) {
+		int producer = deeper.getRouterId(), consumer = candidate.getRouterId();
+		if (deeper.getRouter() == null || candidate.getRouter() == null
+				|| deeper.getRouter().getPipe() == null || !deeper.getRouter().getPipe().isEnabled()
+				|| candidate.getRouter().getPipe() == null || !candidate.getRouter().getPipe().isEnabled()) return false;
+		if (producer < 0 || consumer < 0 || producer == consumer || capacity(deeper) > 0) return false;
+		var pending = new ArrayDeque<Integer>();
+		var visited = new HashSet<Integer>();
+		pending.add(producer);
+		while (!pending.isEmpty()) {
+			int source = pending.removeFirst();
+			if (!visited.add(source)) continue;
+			List<WeakReference<LogisticsItemOrder>> outputs = craftingOutputs.get(source);
+			if (outputs == null) continue;
+			for (WeakReference<LogisticsItemOrder> reference : outputs) {
+				LogisticsItemOrder output = reference.get();
+				if (output == null || output.isFinished() || output.getAmount() <= 0
+						|| output.getRouter() == null || output.getRouter().getPipe() == null
+						|| !output.getRouter().getPipe().isEnabled() || capacity(output) > 0) continue;
+				int destination = output.getRouterId();
+				if (destination == consumer) return true;
+				if (destination >= 0) pending.addLast(destination);
+			}
+		}
+		return false;
 	}
 }
