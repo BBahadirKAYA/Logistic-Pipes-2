@@ -11,6 +11,18 @@ import logisticspipes.interfaces.ISlotCheck;
 
 public class RestrictedSlot extends Slot {
 
+	private java.util.function.BooleanSupplier active = () -> true;
+
+	/** Client screens may hide a tab-owned slot without changing its inventory. */
+	public void setActive(java.util.function.BooleanSupplier active) {
+		this.active = java.util.Objects.requireNonNull(active);
+	}
+
+	@Override
+	public boolean isActive() {
+		return super.isActive() && active.getAsBoolean();
+	}
+
 	private final Item item;
 	private final ISlotCheck slotCheck;
 

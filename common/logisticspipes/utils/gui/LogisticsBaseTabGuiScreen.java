@@ -172,6 +172,7 @@ public class LogisticsBaseTabGuiScreen extends LogisticsBaseGuiScreen {
 
 	protected Slot addHiddenSlot(Slot slot) {
 		hiddenSlots.add(slot);
+		if (slot instanceof RestrictedSlot restricted) restricted.setActive(() -> false);
 		return slot;
 	}
 
@@ -192,6 +193,11 @@ public class LogisticsBaseTabGuiScreen extends LogisticsBaseGuiScreen {
 
 		public Slot addSlot(Slot slot) {
 			TAB_SLOTS.add(slot);
+			// Vanilla 1.20.1 checks Slot.isActive for rendering and interaction;
+			// the legacy drawSlot hook is no longer called by the container screen.
+			if (slot instanceof RestrictedSlot restricted) {
+				restricted.setActive(() -> tabList.indexOf(this) == current_Tab && showSlot(slot));
+			}
 			return slot;
 		}
 
