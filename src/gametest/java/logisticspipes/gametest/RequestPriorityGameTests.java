@@ -297,6 +297,17 @@ public class RequestPriorityGameTests {
 	 */
 	@GameTest(template = "empty", timeoutTicks = 300)
 	public static void fullProducerDrainsThroughConsumerMissingSharedInput(GameTestHelper helper) {
+		checkFullProducerConsumer(helper, 1);
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 300)
+	public static void consumerRequiringTwoNonStackableIntermediatesDrains(GameTestHelper helper) {
+		checkFullProducerConsumer(helper, 2);
+	}
+
+	private static void checkFullProducerConsumer(GameTestHelper helper, int intermediatesPerProduct) {
+		Item output = intermediatesPerProduct == 1 ? Items.DIAMOND : Items.EMERALD;
+		int intermediates = 4 * intermediatesPerProduct;
 		var lowPos = new BlockPos(0, 3, 1);
 		var highPos = new BlockPos(2, 3, 1);
 		var sourcePos = new BlockPos(4, 3, 1);
@@ -324,23 +335,25 @@ public class RequestPriorityGameTests {
 		for (int i = 1; i < 18; i++) lowTable.inv.setItem(i, new ItemStack(Items.GOLD_INGOT, 64));
 		highTable.matrix.setItem(0, new ItemStack(Items.REDSTONE));
 		highTable.matrix.setItem(1, new ItemStack(Items.SHIELD));
+		if (intermediatesPerProduct == 2) highTable.matrix.setItem(2, new ItemStack(Items.SHIELD));
 		for (int i = 1; i < 18; i++) highTable.inv.setItem(i, new ItemStack(Items.SHIELD));
-		stock.setItem(0, new ItemStack(Items.REDSTONE, 8));
+		stock.setItem(0, new ItemStack(Items.REDSTONE, intermediates + 4));
 		low.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE));
 		low.getDummyInventory().setItem(1, new ItemStack(Items.GOLD_INGOT));
 		low.getDummyInventory().setItem(9, new ItemStack(Items.SHIELD));
 		high.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE));
 		high.getDummyInventory().setItem(1, new ItemStack(Items.SHIELD));
-		high.getDummyInventory().setItem(9, new ItemStack(Items.DIAMOND));
+		if (intermediatesPerProduct == 2) high.getDummyInventory().setItem(2, new ItemStack(Items.SHIELD));
+		high.getDummyInventory().setItem(9, new ItemStack(output));
 		for (var p : network) p.setEnabled(false);
 		helper.runAfterDelay(35, () -> {
 			for (int pass = 0; pass < 4; pass++) for (var p : network) p.getRouter().update(true, p);
 			for (var p : network) if (p != source) p.setEnabled(true);
 			var group = new RequestOrderPriority();
-			var lowInput = source.getItemOrderManager().addOrder(stack(Items.REDSTONE, 4), low, ResourceType.PROVIDER, null);
+			var lowInput = source.getItemOrderManager().addOrder(stack(Items.REDSTONE, intermediates), low, ResourceType.PROVIDER, null);
 			var highInput = source.getItemOrderManager().addOrder(stack(Items.REDSTONE, 4), high, ResourceType.PROVIDER, null);
-			var tablets = low.getItemOrderManager().addOrder(stack(Items.SHIELD, 4), high, ResourceType.CRAFTING, null);
-			var cubes = high.getItemOrderManager().addOrder(stack(Items.DIAMOND, 4), (IRequestItems) sink, ResourceType.CRAFTING, null);
+			var tablets = low.getItemOrderManager().addOrder(stack(Items.SHIELD, intermediates), high, ResourceType.CRAFTING, null);
+			var cubes = high.getItemOrderManager().addOrder(stack(output, 4), (IRequestItems) sink, ResourceType.CRAFTING, null);
 			group.register(lowInput, 4, source.getRouterId());
 			group.register(highInput, 3, source.getRouterId());
 			group.register(tablets, 3, low.getRouterId());
@@ -370,7 +383,7 @@ public class RequestPriorityGameTests {
 					Configs.LOGISTICS_CRAFTING_TABLE_POWER_USAGE = previousCost;
 				}
 				int count = 0;
-				for (int i = 0; i < result.getContainerSize(); i++) if (result.getItem(i).is(Items.DIAMOND)) count += result.getItem(i).getCount();
+				for (int i = 0; i < result.getContainerSize(); i++) if (result.getItem(i).is(output)) count += result.getItem(i).getCount();
 				helper.assertTrue(count == 4, "full two-table chain still stalled; delivered " + count);
 				helper.assertTrue(lowInput.isFinished() && highInput.isFinished() && tablets.isFinished() && cubes.isFinished(), "orders remain after draining chain");
 			});
