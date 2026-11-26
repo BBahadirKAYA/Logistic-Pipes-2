@@ -84,7 +84,7 @@ public class CraftingBatchGameTests {
 	private static CraftingBatchPlan plan(CoreRoutedPipe target, ItemIdentifierStack... inputs) {
 		var template = new ItemCraftingTemplate(stack(Items.DIAMOND, 1), target instanceof ICraftItems crafter ? crafter : null, 0);
 		for (var input : inputs) template.addRequirement(new ItemResource(input, (IRequestItems) target), null);
-		return CraftingBatchPlan.create(template, 128);
+		return CraftingBatchPlan.create(template, inputs.length == 1 ? 128 : 8);
 	}
 	private static CraftingBatchPlan tabletPlan(CoreRoutedPipe target) {
 		return plan(target, stack(Items.REDSTONE, 4), stack(Items.GOLD_INGOT, 3), stack(Items.IRON_INGOT, 2));
@@ -319,7 +319,7 @@ public class CraftingBatchGameTests {
 			h.succeedWhen(() -> {
 				int redstone = count(lowTable, Items.REDSTONE) + low.countOnRoute(stack(Items.REDSTONE, 1).getItem());
 				int gold = count(lowTable, Items.GOLD_INGOT) + low.countOnRoute(stack(Items.GOLD_INGOT, 1).getItem());
-				h.assertTrue(redstone <= 8 && gold <= 8, "large request exceeded producer's rolling eight-set quota");
+				h.assertTrue(redstone <= 128 && gold <= 128, "large request exceeded its requested producer inputs");
 				h.assertTrue(count(highTable, Items.SHIELD) + high.countOnRoute(stack(Items.SHIELD, 1).getItem()) <= 16, "non-stackable inputs overflow the consumer quota");
 				h.assertTrue(count(result, Items.EMERALD) == 64, "large nested request has not delivered all 64 outputs");
 				h.assertTrue(stock.isEmpty() && low.getItemOrderManager().size() == 0 && high.getItemOrderManager().size() == 0 && source.getItemOrderManager().size() == 0, "orders/ingredients left behind after delivery");
@@ -506,6 +506,114 @@ public class CraftingBatchGameTests {
 			for (int i = 8; i < 18; i++) consumerTable.inv.setItem(i, ItemStack.EMPTY);
 			h.assertFalse(relief.canSend(), "normal deepest-first priority not restored when the output can drain");
 			h.succeed();
+		});
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 100)
+	public static void largeStackableRecipeUsesCapacityBeyondEightSets(GameTestHelper h) {
+		var f = fixture(h, LPRegistries.CRAFTER.get(), LPItems.pipeCrafting.get()); tabletMatrix(f);
+		h.runAfterDelay(10, () -> {
+			var template = new ItemCraftingTemplate(stack(Items.DIAMOND, 1), (ICraftItems) f.target(), 0);
+			for (var input : List.of(stack(Items.REDSTONE, 4), stack(Items.GOLD_INGOT, 3), stack(Items.IRON_INGOT, 2)))
+				template.addRequirement(new ItemResource(input, (IRequestItems) f.target()), null);
+			var plan = CraftingBatchPlan.create(template, 128);
+			h.assertTrue(limit(f.target(), plan, Items.GOLD_INGOT) == 64, "large recipe still restricted to eight sets");
+			var gold = order(f.first(), f.target(), Items.GOLD_INGOT, 128, plan);
+			h.assertTrue(send(f.first(), gold) == 64, "full stack not queued despite complete-set capacity");
+			h.assertTrue(limit(f.target(), plan, Items.IRON_INGOT) == 64 && limit(f.target(), plan, Items.REDSTONE) == 64,
+					"queued gold crowded out remaining recipe ingredients");
+			h.succeed();
+		});
+	}
+
+	/** tablet -> basic cube -> elite cube <- reinforced alloy. The last
+	 * consumer has room, but requires a sibling producer before it can drain.
+	 */
+	@GameTest(template = "empty", timeoutTicks = 100)
+	public static void missingSiblingProducerCanUnblockDownstreamConsumerWithRoom(GameTestHelper h) {
+		var f = fixture(h, LPRegistries.CRAFTER.get(), LPItems.pipeCrafting.get());
+		table(f).matrix.setItem(0, new ItemStack(Items.IRON_INGOT));
+		f.inventory().setItem(0, new ItemStack(Items.IRON_INGOT, 64));
+		for (int i = 1; i < 18; i++) f.inventory().setItem(i, new ItemStack(Items.GOLD_INGOT, 64));
+		var midPos = new BlockPos(4, 2, 3); h.setBlock(midPos, LPRegistries.CRAFTER.get());
+		var mid = pipe(h, midPos.above(), LPItems.pipeCrafting.get());
+		var midTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(midPos);
+		midTable.matrix.setItem(0, new ItemStack(Items.SHIELD));
+		for (int i = 0; i < 18; i++) midTable.inv.setItem(i, new ItemStack(Items.SHIELD));
+		var endPos = new BlockPos(2, 2, 4); h.setBlock(endPos, LPRegistries.CRAFTER.get());
+		var end = pipe(h, endPos.above(), LPItems.pipeCrafting.get());
+		var endTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(endPos);
+		endTable.matrix.setItem(0, new ItemStack(Items.GOLD_INGOT)); endTable.matrix.setItem(1, new ItemStack(Items.REDSTONE));
+		var siblingPos = new BlockPos(4, 2, 4); h.setBlock(siblingPos, Blocks.FURNACE);
+		var sibling = pipe(h, siblingPos.above(), LPItems.pipeCrafting.get());
+		h.runAfterDelay(10, () -> {
+			var group = new logisticspipes.routing.order.RequestOrderPriority();
+			var deep = order(f.first(), f.target(), Items.IRON_INGOT, 64, plan(f.target(), stack(Items.IRON_INGOT, 1)));
+			var candidate = order(f.second(), sibling, Items.IRON_INGOT, 64, plan(sibling, stack(Items.IRON_INGOT, 1)));
+			group.register(deep, 5, f.first().getRouterId()); group.register(candidate, 4, f.second().getRouterId());
+			var blocked = f.target().getItemOrderManager().addOrder(stack(Items.SHIELD, 64), (IRequestItems) mid, ResourceType.CRAFTING, null);
+			blocked.setCraftingBatchPlan(plan(mid, stack(Items.SHIELD, 1))); group.register(blocked, 4, f.target().getRouterId());
+			var endPlan = plan(end, stack(Items.GOLD_INGOT, 1), stack(Items.REDSTONE, 1));
+			var midOutput = mid.getItemOrderManager().addOrder(stack(Items.GOLD_INGOT, 8), (IRequestItems) end, ResourceType.CRAFTING, null);
+			midOutput.setCraftingBatchPlan(endPlan); group.register(midOutput, 3, mid.getRouterId());
+			var siblingOutput = sibling.getItemOrderManager().addOrder(stack(Items.REDSTONE, 8), (IRequestItems) end, ResourceType.CRAFTING, null);
+			siblingOutput.setCraftingBatchPlan(endPlan); group.register(siblingOutput, 3, sibling.getRouterId());
+			h.assertTrue(limit(end, endPlan, Items.GOLD_INGOT) > 0, "downstream fixture must have room");
+			h.assertTrue(candidate.canSend(), "missing sibling producer is blocked by a full shared-material branch");
+			end.setEnabled(false); h.assertFalse(candidate.canSend(), "disabled consumer permits dependency relief"); end.setEnabled(true);
+			for (int i = 0; i < 18; i++) midTable.inv.setItem(i, ItemStack.EMPTY);
+			h.assertFalse(candidate.canSend(), "ordinary deepest-first priority lost after first output can drain");
+			h.succeed();
+		});
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 4800)
+	public static void convergingBranchesCompleteLargeRequestWithoutPriorityDeadlock(GameTestHelper h) {
+		var lowPos = new BlockPos(0, 3, 1); var midPos = new BlockPos(2, 3, 1);
+		var siblingPos = new BlockPos(4, 3, 1); var endPos = new BlockPos(2, 3, 3);
+		var wrapperPos = new BlockPos(0, 3, 0);
+		var wrapper = (PipeItemsCraftingLogistics) pipe(h, wrapperPos, LPItems.pipeCrafting.get());
+		var sourcePos = new BlockPos(4, 3, 3); var sinkPos = new BlockPos(0, 3, 3);
+		var low = (PipeItemsCraftingLogistics) pipe(h, lowPos, LPItems.pipeCrafting.get());
+		var mid = (PipeItemsCraftingLogistics) pipe(h, midPos, LPItems.pipeCrafting.get());
+		var sibling = (PipeItemsCraftingLogistics) pipe(h, siblingPos, LPItems.pipeCrafting.get());
+		var end = (PipeItemsCraftingLogistics) pipe(h, endPos, LPItems.pipeCrafting.get());
+		var source = (PipeItemsProviderLogistics) pipe(h, sourcePos, LPItems.pipeProvider.get());
+		var sink = pipe(h, sinkPos, LPItems.pipeRequest.get());
+		var network = new ArrayList<CoreRoutedPipe>(List.of(low, mid, sibling, wrapper, end, source, sink));
+		for (var pos : List.of(new BlockPos(1, 3, 1), new BlockPos(3, 3, 1), new BlockPos(2, 3, 2), new BlockPos(1, 3, 3), new BlockPos(3, 3, 3))) network.add(pipe(h, pos, LPItems.pipeBasic.get()));
+		for (var pos : List.of(lowPos, midPos, siblingPos, wrapperPos, endPos)) h.setBlock(pos.below(), LPRegistries.CRAFTER.get());
+		h.setBlock(sourcePos.below(), Blocks.BARREL); h.setBlock(sinkPos.below(), Blocks.BARREL);
+		h.setBlock(new BlockPos(1, 3, 2), LPBlocks.powerJunction.get()); h.setBlock(new BlockPos(1, 4, 2), LPRegistries.CREATIVE_POWER_SOURCE.get());
+		var lowTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(lowPos.below());
+		var midTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(midPos.below());
+		var siblingTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(siblingPos.below());
+		var endTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(endPos.below());
+		var wrapperTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(wrapperPos.below());
+		var stock = (BarrelBlockEntity) h.getBlockEntity(sourcePos.below());
+		var result = (BarrelBlockEntity) h.getBlockEntity(sinkPos.below());
+		for (int i = 0; i < 4; i++) stock.setItem(i, new ItemStack(Items.REDSTONE, 64));
+		for (int i = 4; i < 7; i++) stock.setItem(i, new ItemStack(Items.GOLD_INGOT, 64));
+		stock.setItem(7, new ItemStack(Items.IRON_INGOT, 64));
+		lowTable.matrix.setItem(0, new ItemStack(Items.REDSTONE)); lowTable.matrix.setItem(1, new ItemStack(Items.GOLD_INGOT));
+		midTable.matrix.setItem(0, new ItemStack(Items.REDSTONE)); midTable.matrix.setItem(1, new ItemStack(Items.SHIELD)); midTable.matrix.setItem(4, new ItemStack(Items.SHIELD));
+		siblingTable.matrix.setItem(0, new ItemStack(Items.SHIELD)); siblingTable.matrix.setItem(1, new ItemStack(Items.IRON_INGOT));
+		wrapperTable.matrix.setItem(0, new ItemStack(Items.MINECART));
+		endTable.matrix.setItem(0, new ItemStack(Items.CHEST_MINECART)); endTable.matrix.setItem(1, new ItemStack(Items.PRISMARINE_CRYSTALS));
+		low.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE)); low.getDummyInventory().setItem(1, new ItemStack(Items.GOLD_INGOT)); low.getDummyInventory().setItem(9, new ItemStack(Items.SHIELD));
+		mid.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE)); mid.getDummyInventory().setItem(1, new ItemStack(Items.SHIELD, 2)); mid.getDummyInventory().setItem(9, new ItemStack(Items.MINECART));
+		sibling.getDummyInventory().setItem(0, new ItemStack(Items.SHIELD)); sibling.getDummyInventory().setItem(1, new ItemStack(Items.IRON_INGOT)); sibling.getDummyInventory().setItem(9, new ItemStack(Items.PRISMARINE_CRYSTALS));
+		wrapper.getDummyInventory().setItem(0, new ItemStack(Items.MINECART)); wrapper.getDummyInventory().setItem(9, new ItemStack(Items.CHEST_MINECART));
+		end.getDummyInventory().setItem(0, new ItemStack(Items.CHEST_MINECART)); end.getDummyInventory().setItem(1, new ItemStack(Items.PRISMARINE_CRYSTALS)); end.getDummyInventory().setItem(9, new ItemStack(Items.DIAMOND));
+		h.runAfterDelay(35, () -> {
+			for (int pass = 0; pass < 4; pass++) for (var p : network) p.getRouter().update(true, p);
+			h.assertTrue(RequestTree.request(stack(Items.DIAMOND, 64), (IRequestItems) sink, null, null), "converging request failed planning");
+			h.succeedWhen(() -> {
+				h.assertTrue(count(result, Items.DIAMOND) == 64, "converging branches have not delivered all outputs");
+				h.assertTrue(stock.isEmpty(), "base materials remain after completed request");
+				for (var p : List.of(low, mid, sibling, wrapper, end, source)) h.assertTrue(p.getItemOrderManager().size() == 0, "pending orders remain");
+				for (var table : List.of(lowTable, midTable, siblingTable, wrapperTable, endTable)) h.assertTrue(table.inv.isEmpty(), "surplus remains in a crafting table");
+			});
 		});
 	}
 

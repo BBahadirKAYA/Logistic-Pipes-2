@@ -36,7 +36,7 @@ import network.rs485.logisticspipes.connection.LPNeighborTileEntityKt;
  * other known LP insertion surfaces on the same physical inventory.
  */
 public final class CraftingBatchPlan {
-	public static final int MAX_BATCHES = 8;
+	// Recipe windows grow to the requested amount when complete sets fit.
 	// Single-input recipes use physical capacity and the requested amount.
 	private static final Map<LogisticsModule, Boolean> ENDPOINTS = new WeakHashMap<>();
 	private record View(BlockEntity owner, Direction side, IItemHandler handler) {}
@@ -72,7 +72,7 @@ public final class CraftingBatchPlan {
 
 	private CraftingBatchPlan(List<Ingredient> ingredients, int requestedSets) {
 		this.ingredients = ingredients;
-		batchLimit = ingredients.size() == 1 ? Math.max(1, requestedSets) : Math.min(MAX_BATCHES, Math.max(1, requestedSets));
+		batchLimit = Math.max(1, requestedSets);
 	}
 
 	@Override
@@ -180,23 +180,30 @@ public final class CraftingBatchPlan {
 			}
 			return low;
 		}
-		for (int batches = batchLimit; batches >= 1; batches--) {
-			Snapshot snapshot = base.copy();
-			int[] missing = missing(snapshot, accesses, batches);
-			int wanted = Math.min(missing[candidate], stack.getMaxStackSize());
-			if (wanted <= 0) continue;
-			Ingredient current = ingredients.get(candidate);
-			if (!snapshot.insert(item.makeNormalStack(wanted), owners(accesses.get(destination)), accesses.get(destination))) continue;
-			missing[candidate] -= wanted;
-			List<Demand> demands = new ArrayList<>();
-			for (int i = 0; i < ingredients.size(); i++) if (missing[i] > 0) {
-				Ingredient ingredient = ingredients.get(i);
-				demands.add(new Demand(ingredient.resource.getAsItem().makeNormalStack(1), missing[i], accesses.get(ingredient.module)));
-			}
-			// Reserve the rest of the complete set without modifying real slots.
-			if (snapshot.pack(demands)) return wanted;
+		// Complete-set fit is monotone in the set count. Binary search avoids
+		// scanning a large request one set at a time on every sender tick.
+		int low = 0, high = batchLimit;
+		while (low < high) {
+			int batches = low + (int) (((long) high - low + 1) / 2);
+			if (fits(base, accesses, candidate, destination, item, stack.getMaxStackSize(), batches)) low = batches;
+			else high = batches - 1;
 		}
-		return 0;
+		return low == 0 ? 0 : Math.min(stack.getMaxStackSize(), missing(base, accesses, low)[candidate]);
+	}
+
+	private boolean fits(Snapshot base, Map<LogisticsModule, InputAccess> accesses, int candidate,
+			LogisticsModule destination, ItemIdentifier item, int stackSize, int batches) {
+		Snapshot snapshot = base.copy();
+		int[] missing = missing(snapshot, accesses, batches);
+		int wanted = Math.min(missing[candidate], stackSize);
+		if (wanted > 0 && !snapshot.insert(item.makeNormalStack(wanted), owners(accesses.get(destination)), accesses.get(destination))) return false;
+		missing[candidate] -= wanted;
+		List<Demand> demands = new ArrayList<>();
+		for (int i = 0; i < ingredients.size(); i++) if (missing[i] > 0) {
+			Ingredient ingredient = ingredients.get(i);
+			demands.add(new Demand(ingredient.resource.getAsItem().makeNormalStack(1), missing[i], accesses.get(ingredient.module)));
+		}
+		return snapshot.pack(demands);
 	}
 
 	private int[] missing(Snapshot snapshot, Map<LogisticsModule, InputAccess> accesses, int batches) {

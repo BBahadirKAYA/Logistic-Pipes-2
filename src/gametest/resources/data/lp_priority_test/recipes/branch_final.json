@@ -1,0 +1,1 @@
+{"type": "minecraft:crafting_shaped", "pattern": ["MC"], "key": {"M": {"item": "minecraft:chest_minecart"}, "C": {"item": "minecraft:prismarine_crystals"}}, "result": {"item": "minecraft:diamond"}}

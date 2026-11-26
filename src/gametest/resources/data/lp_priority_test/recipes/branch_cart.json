@@ -1,0 +1,1 @@
+{"type": "minecraft:crafting_shaped", "pattern": ["RT", " T"], "key": {"R": {"item": "minecraft:redstone"}, "T": {"item": "minecraft:shield"}}, "result": {"item": "minecraft:minecart"}}

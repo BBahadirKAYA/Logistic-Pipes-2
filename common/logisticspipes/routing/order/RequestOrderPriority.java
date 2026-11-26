@@ -86,35 +86,51 @@ public final class RequestOrderPriority {
 		return result;
 	}
 
-	/** A full producer can need an input at its downstream consumer to drain.
-	 * Example: full tablet table -> cube table full of tablets, missing redstone.
-	 * Keep ordinary full-machine reservations; only relax an actual chain of
-	 * capacity-blocked crafting outputs within this same request.
+	/** Follow the blocked consumer chain and the sibling producers needed by
+	 * those consumers. A downstream machine may have room while still missing
+	 * the sibling ingredient that lets the whole chain drain.
 	 */
 	private boolean relievesBackpressure(LogisticsItemOrder deeper, LogisticsItemOrder candidate, Map<Object, Integer> capacities) {
 		int producer = deeper.getRouterId(), consumer = candidate.getRouterId();
-		if (deeper.getRouter() == null || candidate.getRouter() == null
-				|| deeper.getRouter().getPipe() == null || !deeper.getRouter().getPipe().isEnabled()
-				|| candidate.getRouter().getPipe() == null || !candidate.getRouter().getPipe().isEnabled()) return false;
-		if (producer < 0 || consumer < 0 || producer == consumer || capacity(deeper, capacities) > 0) return false;
+		if (!enabled(deeper) || !enabled(candidate) || producer < 0 || consumer < 0
+				|| producer == consumer || capacity(deeper, capacities) > 0) return false;
+		var downstream = new HashSet<Integer>();
 		var pending = new ArrayDeque<Integer>();
+		// Require a genuinely blocked first output. If it can drain normally,
+		// retain ordinary deepest-first priority.
+		for (var reference : craftingOutputs.getOrDefault(producer, List.of())) {
+			LogisticsItemOrder output = reference.get();
+			if (pending(output) && capacity(output, capacities) <= 0) pending.add(output.getRouterId());
+		}
+		while (!pending.isEmpty()) {
+			int source = pending.removeFirst();
+			if (!downstream.add(source)) continue;
+			for (var reference : craftingOutputs.getOrDefault(source, List.of())) {
+				LogisticsItemOrder output = reference.get();
+				if (pending(output)) pending.add(output.getRouterId());
+			}
+		}
+		if (downstream.isEmpty()) return false;
 		var visited = new HashSet<Integer>();
-		pending.add(producer);
+		pending.add(consumer);
 		while (!pending.isEmpty()) {
 			int source = pending.removeFirst();
 			if (!visited.add(source)) continue;
-			List<WeakReference<LogisticsItemOrder>> outputs = craftingOutputs.get(source);
-			if (outputs == null) continue;
-			for (WeakReference<LogisticsItemOrder> reference : outputs) {
+			if (downstream.contains(source)) return true;
+			for (var reference : craftingOutputs.getOrDefault(source, List.of())) {
 				LogisticsItemOrder output = reference.get();
-				if (output == null || output.isFinished() || output.getAmount() <= 0
-						|| output.getRouter() == null || output.getRouter().getPipe() == null
-						|| !output.getRouter().getPipe().isEnabled() || capacity(output, capacities) > 0) continue;
-				int destination = output.getRouterId();
-				if (destination == consumer) return true;
-				if (destination >= 0) pending.addLast(destination);
+				if (pending(output)) pending.add(output.getRouterId());
 			}
 		}
 		return false;
+	}
+
+	private static boolean enabled(LogisticsItemOrder order) {
+		return order != null && order.getRouter() != null && order.getRouter().getPipe() != null
+				&& order.getRouter().getPipe().isEnabled();
+	}
+
+	private static boolean pending(LogisticsItemOrder order) {
+		return enabled(order) && !order.isFinished() && order.getAmount() > 0;
 	}
 }
