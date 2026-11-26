@@ -36,7 +36,8 @@ import network.rs485.logisticspipes.connection.LPNeighborTileEntityKt;
  * other known LP insertion surfaces on the same physical inventory.
  */
 public final class CraftingBatchPlan {
-	public static final int MAX_BATCHES = 4;
+	public static final int MAX_BATCHES = 8;
+	public static final int MAX_SINGLE_INPUT_BATCHES = 16;
 	private static final Map<LogisticsModule, Boolean> ENDPOINTS = new WeakHashMap<>();
 	private record View(BlockEntity owner, Direction side, IItemHandler handler) {}
 	private record AccessKey(CoreRoutedPipe pipe, int moduleSlot) {}
@@ -71,7 +72,26 @@ public final class CraftingBatchPlan {
 
 	private CraftingBatchPlan(List<Ingredient> ingredients, int requestedSets) {
 		this.ingredients = ingredients;
-		batchLimit = Math.min(MAX_BATCHES, Math.max(1, requestedSets));
+		batchLimit = Math.min(ingredients.size() == 1 ? MAX_SINGLE_INPUT_BATCHES : MAX_BATCHES, Math.max(1, requestedSets));
+	}
+
+	@Override
+	public boolean equals(Object other) {
+		if (this == other) return true;
+		if (!(other instanceof CraftingBatchPlan plan) || batchLimit != plan.batchLimit || ingredients.size() != plan.ingredients.size()) return false;
+		for (int i = 0; i < ingredients.size(); i++) {
+			Ingredient first = ingredients.get(i), second = plan.ingredients.get(i);
+			if (first.module != second.module || first.units != second.units || !first.resource.getAsItem().equals(second.resource.getAsItem())) return false;
+		}
+		return true;
+	}
+
+	@Override
+	public int hashCode() {
+		int hash = batchLimit;
+		for (Ingredient ingredient : ingredients) hash = 31 * hash + System.identityHashCode(ingredient.module)
+				+ 31 * ingredient.units + ingredient.resource.getAsItem().hashCode();
+		return hash;
 	}
 
 	public static CraftingBatchPlan create(ICraftingTemplate template, int requestedSets) {
@@ -239,6 +259,7 @@ public final class CraftingBatchPlan {
 		final int index;
 		final ItemStack initial;
 		final List<Binding> bindings = new ArrayList<>();
+		final Map<ItemIdentifier, Map<InputAccess, Integer>> capacities = new java.util.HashMap<>();
 		Slot(BlockEntity owner, IItemHandler handler, int index) {
 			this.owner = owner; this.handler = handler; this.index = index;
 			initial = handler.getStackInSlot(index).copy();
@@ -249,20 +270,26 @@ public final class CraftingBatchPlan {
 			return false;
 		}
 		boolean allows(Binding binding, InputAccess access) {
-			return access == null || access.views().stream().anyMatch(v -> v.owner() == owner && v.side() == binding.side());
+			if (access == null) return true;
+			for (View view : access.views()) if (view.owner() == owner && view.side() == binding.side()) return true;
+			return false;
 		}
 		int room(ItemStack item, ItemStack virtual, InputAccess access) {
-			if (!accepts(item, access)) return 0;
 			if (!virtual.isEmpty() && !ItemStack.isSameItemSameTags(virtual, item)) return 0;
+			Map<InputAccess, Integer> byAccess = capacities.computeIfAbsent(ItemIdentifier.get(item), ignored -> new IdentityHashMap<>());
+			Integer cached = byAccess.get(access);
+			if (cached != null) return Math.max(0, cached - virtual.getCount());
+			if (!accepts(item, access)) { byAccess.put(access, 0); return 0; }
 			int initialCount = initial.isEmpty() ? 0 : initial.getCount();
 			int room = 0;
 			for (Binding binding : bindings) if (allows(binding, access) && binding.handler().isItemValid(binding.index(), item)) {
 				ItemStack probe = item.copy();
 				probe.setCount(Math.min(item.getMaxStackSize(), binding.handler().getSlotLimit(binding.index())));
 				int insertable = probe.getCount() - binding.handler().insertItem(binding.index(), probe, true).getCount();
-				room = Math.max(room, Math.min(item.getMaxStackSize(), initialCount + insertable) - virtual.getCount());
+				room = Math.max(room, Math.min(item.getMaxStackSize(), initialCount + insertable));
 			}
-			return Math.max(0, room);
+			byAccess.put(access, room);
+			return Math.max(0, room - virtual.getCount());
 		}
 	}
 
@@ -316,8 +343,53 @@ public final class CraftingBatchPlan {
 			else contents.get(slot).grow(amount);
 		}
 		boolean pack(List<Demand> demands) {
+			Boolean dedicated = packDedicatedTable(demands);
+			if (dedicated != null) return dedicated;
 			demands.sort(Comparator.comparingInt(d -> eligible(d)));
 			return pack(demands, 0);
+		}
+		/** LP tables already reserve their first nine slots by recipe. Allocate
+		 * those directly, then use universal overflow slots; no slot permutations.
+		 */
+		Boolean packDedicatedTable(List<Demand> demands) {
+			if (demands.isEmpty()) return true;
+			for (BlockEntity owner : owners) {
+				if (!(owner instanceof logisticspipes.blocks.crafting.LogisticsCraftingTableTileEntity table) || table.isFuzzy()) return null;
+			}
+			for (Demand demand : demands) if (CraftingBatchPlan.owners(demand.access()).size() != 1) return null;
+			// Different concrete NBT variants can share a ghost item filter. Such
+			// a filter is not an exclusive reservation; use the bounded generic path.
+			for (int i = 0; i < slots.size(); i++) if (contents.get(i).isEmpty()) {
+				Slot slot = slots.get(i);
+				var table = (logisticspipes.blocks.crafting.LogisticsCraftingTableTileEntity) slot.owner;
+				if (slot.index >= 9 || table.matrix.getIDStackInSlot(slot.index) == null) continue;
+				ItemIdentifier accepted = null;
+				for (Demand demand : demands) if (slot.room(demand.item(), contents.get(i), demand.access()) > 0) {
+					ItemIdentifier item = ItemIdentifier.get(demand.item());
+					if (accepted != null && !accepted.equals(item)) return null;
+					accepted = item;
+				}
+			}
+			Snapshot trial = copy();
+			int[] remaining = new int[demands.size()];
+			for (int d = 0; d < demands.size(); d++) {
+				Demand demand = demands.get(d);
+				remaining[d] = demand.count();
+				for (int i = 0; i < slots.size() && remaining[d] > 0; i++) {
+					Slot slot = slots.get(i);
+					var table = (logisticspipes.blocks.crafting.LogisticsCraftingTableTileEntity) slot.owner;
+					if (trial.contents.get(i).isEmpty() && (slot.index >= 9 || table.matrix.getIDStackInSlot(slot.index) == null)) continue;
+					int amount = Math.min(remaining[d], slot.room(demand.item(), trial.contents.get(i), demand.access()));
+					if (amount > 0) { trial.add(i, demand.item(), amount); remaining[d] -= amount; }
+				}
+			}
+			for (int d = 0; d < demands.size(); d++) if (remaining[d] > 0) {
+				Demand demand = demands.get(d);
+				ItemStack item = demand.item().copy(); item.setCount(remaining[d]);
+				if (!trial.insert(item, CraftingBatchPlan.owners(demand.access()), demand.access())) return false;
+			}
+			for (int i = 0; i < contents.size(); i++) contents.set(i, trial.contents.get(i));
+			return true;
 		}
 		int eligible(Demand demand) {
 			int count = 0;
@@ -326,7 +398,39 @@ public final class CraftingBatchPlan {
 		}
 		boolean pack(List<Demand> demands, int index) {
 			if (index >= demands.size()) return true;
-			if (++searches > 10000) return false;
+			if (++searches > 512) return false;
+			// Reject impossible shared-slot sets before enumerating assignments.
+			// In particular, twelve non-stackable items cannot fit eleven empty
+			// slots even when each ingredient separately advertises enough room.
+			Map<ItemIdentifier, Long> required = new java.util.HashMap<>();
+			Map<ItemIdentifier, ItemStack> items = new java.util.HashMap<>();
+			for (int d = index; d < demands.size(); d++) {
+				Demand need = demands.get(d);
+				ItemIdentifier id = ItemIdentifier.get(need.item());
+				required.put(id, required.getOrDefault(id, 0L) + need.count()); items.put(id, need.item());
+				long individualRoom = 0;
+				for (int i = 0; i < slots.size(); i++) individualRoom += slots.get(i).room(need.item(), contents.get(i), need.access());
+				if (individualRoom < need.count()) return false;
+			}
+			int empty = 0;
+			for (int i = 0; i < slots.size(); i++) if (contents.get(i).isEmpty()) {
+				for (int d = index; d < demands.size(); d++) if (slots.get(i).room(demands.get(d).item(), contents.get(i), demands.get(d).access()) > 0) { empty++; break; }
+			}
+			long minimumSlots = 0;
+			for (var requirement : required.entrySet()) {
+				long matchingRoom = 0;
+				for (int i = 0; i < slots.size(); i++) if (!contents.get(i).isEmpty()) {
+					int room = 0;
+					for (int d = index; d < demands.size(); d++) if (ItemIdentifier.get(demands.get(d).item()).equals(requirement.getKey())) {
+						room = Math.max(room, slots.get(i).room(demands.get(d).item(), contents.get(i), demands.get(d).access()));
+					}
+					matchingRoom += room;
+				}
+				long missing = Math.max(0, requirement.getValue() - matchingRoom);
+				int stackSize = items.get(requirement.getKey()).getMaxStackSize();
+				minimumSlots += (missing + stackSize - 1) / stackSize;
+			}
+			if (minimumSlots > empty) return false;
 			Demand demand = demands.get(index);
 			List<ItemStack> before = contents.stream().map(ItemStack::copy).toList();
 			int remaining = demand.count();
@@ -341,12 +445,19 @@ public final class CraftingBatchPlan {
 		}
 		boolean placeEmpty(List<Demand> demands, int index, int remaining, int start) {
 			if (remaining == 0) return pack(demands, index + 1);
-			if (++searches > 10000) return false;
+			if (++searches > 512) return false;
 			Demand demand = demands.get(index);
+			List<int[]> equivalent = new ArrayList<>();
 			for (int i = start; i < slots.size(); i++) {
 				if (!contents.get(i).isEmpty()) continue;
 				int amount = Math.min(remaining, slots.get(i).room(demand.item(), contents.get(i), demand.access()));
 				if (amount <= 0) continue;
+				int[] shape = new int[demands.size() - index];
+				for (int d = index; d < demands.size(); d++) shape[d - index] = slots.get(i).room(demands.get(d).item(), contents.get(i), demands.get(d).access());
+				boolean duplicate = false;
+				for (int[] tried : equivalent) if (java.util.Arrays.equals(shape, tried)) { duplicate = true; break; }
+				if (duplicate) continue;
+				equivalent.add(shape);
 				add(i, demand.item(), amount);
 				if (placeEmpty(demands, index, remaining - amount, i + 1)) return true;
 				contents.set(i, ItemStack.EMPTY);

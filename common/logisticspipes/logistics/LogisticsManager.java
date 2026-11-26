@@ -173,6 +173,7 @@ public class LogisticsManager implements ILogisticsManager {
 			if (batchPlan == null && pipe.hasOtherItemsOnRoute(ItemIdentifier.get(stack))) return 0;
 			SinkReply reply = module.sinksItem(stack, ItemIdentifier.get(stack), -1, 0, false, true, false);
 			int physical = reply == null ? 0 : Math.max(0, reply.maxNumberOfItems);
+			if (physical == 0) return 0;
 			if (batchPlan != null) {
 				int batchLimit = batchPlan.getDeliveryLimit(stack, module, targetInfo);
 				if (batchLimit >= 0) return Math.min(physical, batchLimit);

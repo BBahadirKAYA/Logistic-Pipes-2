@@ -16,6 +16,8 @@ import logisticspipes.utils.item.ItemIdentifier;
 public final class RequestOrderPriority {
 
 	private record Entry(WeakReference<LogisticsItemOrder> order, int depth) {}
+	private record CapacityKey(logisticspipes.routing.IRouter destination, ItemIdentifier item, int moduleSlot,
+			logisticspipes.request.CraftingBatchPlan plan) {}
 
 	private final Map<ItemIdentifier, List<Entry>> orders = new HashMap<>();
 	private final Map<Integer, List<WeakReference<LogisticsItemOrder>>> craftingOutputs = new HashMap<>();
@@ -37,6 +39,7 @@ public final class RequestOrderPriority {
 	boolean canSend(LogisticsItemOrder order, int depth) {
 		List<Entry> sameItem = orders.get(order.getResource().getItem());
 		if (sameItem == null) return true;
+		Map<Object, Integer> capacities = new HashMap<>();
 		// Pending quantities already exclude queued/in-flight shipments. Do not
 		// wait for arrival or production: only protect still-unshipped inputs.
 		sameItem.removeIf(entry -> {
@@ -45,7 +48,7 @@ public final class RequestOrderPriority {
 		});
 		for (Entry entry : sameItem) {
 			LogisticsItemOrder other = entry.order().get();
-			if (other != null && entry.depth() > depth && !relievesBackpressure(other, order)) return false;
+			if (other != null && entry.depth() > depth && !relievesBackpressure(other, order, capacities)) return false;
 		}
 		return true;
 	}
@@ -56,17 +59,30 @@ public final class RequestOrderPriority {
 				order.getRouter(), order.getInformation(), order.getCraftingBatchPlan());
 	}
 
+	private static int capacity(LogisticsItemOrder order, Map<Object, Integer> capacities) {
+		Object key = order;
+		if (order.getCraftingBatchPlan() != null) {
+			int moduleSlot = order.getInformation() instanceof logisticspipes.pipes.PipeLogisticsChassis.ChassiTargetInformation target ? target.getModuleSlot() : -1;
+			key = new CapacityKey(order.getRouter(), order.getResource().getItem(), moduleSlot, order.getCraftingBatchPlan());
+		}
+		Integer cached = capacities.get(key);
+		if (cached != null) return cached;
+		int result = capacity(order);
+		capacities.put(key, result);
+		return result;
+	}
+
 	/** A full producer can need an input at its downstream consumer to drain.
 	 * Example: full tablet table -> cube table full of tablets, missing redstone.
 	 * Keep ordinary full-machine reservations; only relax an actual chain of
 	 * capacity-blocked crafting outputs within this same request.
 	 */
-	private boolean relievesBackpressure(LogisticsItemOrder deeper, LogisticsItemOrder candidate) {
+	private boolean relievesBackpressure(LogisticsItemOrder deeper, LogisticsItemOrder candidate, Map<Object, Integer> capacities) {
 		int producer = deeper.getRouterId(), consumer = candidate.getRouterId();
 		if (deeper.getRouter() == null || candidate.getRouter() == null
 				|| deeper.getRouter().getPipe() == null || !deeper.getRouter().getPipe().isEnabled()
 				|| candidate.getRouter().getPipe() == null || !candidate.getRouter().getPipe().isEnabled()) return false;
-		if (producer < 0 || consumer < 0 || producer == consumer || capacity(deeper) > 0) return false;
+		if (producer < 0 || consumer < 0 || producer == consumer || capacity(deeper, capacities) > 0) return false;
 		var pending = new ArrayDeque<Integer>();
 		var visited = new HashSet<Integer>();
 		pending.add(producer);
@@ -79,7 +95,7 @@ public final class RequestOrderPriority {
 				LogisticsItemOrder output = reference.get();
 				if (output == null || output.isFinished() || output.getAmount() <= 0
 						|| output.getRouter() == null || output.getRouter().getPipe() == null
-						|| !output.getRouter().getPipe().isEnabled() || capacity(output) > 0) continue;
+						|| !output.getRouter().getPipe().isEnabled() || capacity(output, capacities) > 0) continue;
 				int destination = output.getRouterId();
 				if (destination == consumer) return true;
 				if (destination >= 0) pending.addLast(destination);
