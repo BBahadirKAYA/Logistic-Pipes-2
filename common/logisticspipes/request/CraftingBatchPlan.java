@@ -37,7 +37,7 @@ import network.rs485.logisticspipes.connection.LPNeighborTileEntityKt;
  */
 public final class CraftingBatchPlan {
 	public static final int MAX_BATCHES = 8;
-	public static final int MAX_SINGLE_INPUT_BATCHES = 16;
+	// Single-input recipes use physical capacity and the requested amount.
 	private static final Map<LogisticsModule, Boolean> ENDPOINTS = new WeakHashMap<>();
 	private record View(BlockEntity owner, Direction side, IItemHandler handler) {}
 	private record AccessKey(CoreRoutedPipe pipe, int moduleSlot) {}
@@ -72,7 +72,7 @@ public final class CraftingBatchPlan {
 
 	private CraftingBatchPlan(List<Ingredient> ingredients, int requestedSets) {
 		this.ingredients = ingredients;
-		batchLimit = Math.min(ingredients.size() == 1 ? MAX_SINGLE_INPUT_BATCHES : MAX_BATCHES, Math.max(1, requestedSets));
+		batchLimit = ingredients.size() == 1 ? Math.max(1, requestedSets) : Math.min(MAX_BATCHES, Math.max(1, requestedSets));
 	}
 
 	@Override
@@ -167,6 +167,18 @@ public final class CraftingBatchPlan {
 			for (var reservation : access.pipe().getCraftingInputReservations(access.moduleSlot()).entrySet()) {
 				if (!base.insert(reservation.getKey().makeNormalStack(reservation.getValue()), owners, access)) return 0;
 			}
+		}
+		// One ingredient cannot crowd out another recipe input. Fill its real
+		// accessible space, including shared in-flight reservations, rather than
+		// imposing a tiny batch window on parallel factories.
+		if (ingredients.size() == 1) {
+			int low = 0, high = Math.min(stack.getMaxStackSize(), missing(base, accesses, batchLimit)[0]);
+			while (low < high) {
+				int amount = low + (high - low + 1) / 2;
+				if (base.copy().insert(item.makeNormalStack(amount), owners(accesses.get(destination)), accesses.get(destination))) low = amount;
+				else high = amount - 1;
+			}
+			return low;
 		}
 		for (int batches = batchLimit; batches >= 1; batches--) {
 			Snapshot snapshot = base.copy();

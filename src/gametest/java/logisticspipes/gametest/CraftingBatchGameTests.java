@@ -205,7 +205,7 @@ public class CraftingBatchGameTests {
 		f.inventory().setItem(2, new ItemStack(Items.IRON_INGOT, 64));
 		h.runAfterDelay(10, () -> {
 			var plan = plan(f.target(), stack(Items.IRON_INGOT, 1));
-			h.assertTrue(limit(f.target(), plan, Items.IRON_INGOT) == 16, "machine outputs counted as consumable inputs");
+			h.assertTrue(limit(f.target(), plan, Items.IRON_INGOT) == 64, "machine outputs counted as consumable inputs");
 			h.succeed();
 		});
 	}
@@ -337,6 +337,11 @@ public class CraftingBatchGameTests {
 		checkMekanismBatch(h, "ultimate_infusing_factory");
 	}
 
+	@GameTest(template = "empty", timeoutTicks = 80)
+	public static void realAdvancedFactoryUsesPhysicalInputCapacity(GameTestHelper h) {
+		checkMekanismBatch(h, "advanced_infusing_factory");
+	}
+
 	private static void checkMekanismBatch(GameTestHelper h, String name) {
 		if (!net.minecraftforge.fml.ModList.get().isLoaded("mekanism")) {
 			throw new IllegalStateException("Mekanism required for batch integration test");
@@ -352,7 +357,7 @@ public class CraftingBatchGameTests {
 			var plan = plan(target, stack(Items.IRON_INGOT, 1));
 			var order = order(source, target, Items.IRON_INGOT, 64, plan);
 			int actual = limit(target, plan, Items.IRON_INGOT);
-			if (actual != 16) {
+			if (actual != 64) {
 				for (var side : new net.minecraft.core.Direction[]{null, net.minecraft.core.Direction.UP}) {
 					var handler = h.getBlockEntity(TABLE).getCapability(net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER, side).orElseThrow(() -> new IllegalStateException("item handler missing"));
 					for (int slot = 0; slot < handler.getSlots(); slot++) org.apache.logging.log4j.LogManager.getLogger("LPBatchDebug").info(
@@ -360,9 +365,9 @@ public class CraftingBatchGameTests {
 							handler.insertItem(slot, new ItemStack(Items.IRON_INGOT, 64), true).getCount(), handler.getStackInSlot(slot));
 				}
 			}
-			h.assertTrue(actual == 16, "Mekanism handler cannot reserve sixteen real inputs: " + actual + " planner=" + plan.getDeliveryLimit(new ItemStack(Items.IRON_INGOT), target.getLogisticsModule(), null));
-			h.assertTrue(send(source, order) == 16 && order.getAmount() == 48, "Mekanism shipment bypasses batch quota");
-			h.assertTrue(limit(target, plan, Items.IRON_INGOT) == 0 && stock.getItem(0).getCount() == 48, "Mekanism queued reservations ignored");
+			h.assertTrue(actual == 64, "Mekanism handler cannot reserve a full input stack: " + actual + " planner=" + plan.getDeliveryLimit(new ItemStack(Items.IRON_INGOT), target.getLogisticsModule(), null));
+			h.assertTrue(send(source, order) == 64 && order.getAmount() == 0, "Mekanism shipment bypasses batch quota");
+			h.assertTrue(limit(target, plan, Items.IRON_INGOT) == (name.endsWith("factory") ? 64 : 0) && stock.getItem(0).isEmpty(), "Mekanism queued reservations ignored");
 			h.succeed();
 		});
 	}
@@ -391,7 +396,10 @@ public class CraftingBatchGameTests {
 		h.runAfterDelay(10, () -> {
 			var a = plan(top, stack(Items.IRON_INGOT, 1)); var b = plan(sideTarget, stack(Items.IRON_INGOT, 1));
 			var order = order(first, top, Items.IRON_INGOT, 64, a);
-			h.assertTrue(send(first, order) == 16, "first physical input budget");
+			h.assertTrue(send(first, order) == 64, "first physical input budget");
+			h.assertTrue(limit(sideTarget, b, Items.IRON_INGOT) == 64, "remaining requested capacity lost");
+			var secondOrder = order(second, sideTarget, Items.IRON_INGOT, 64, b);
+			h.assertTrue(send(second, secondOrder) == 64, "second physical reservation failed");
 			h.assertTrue(limit(sideTarget, b, Items.IRON_INGOT) == 0, "different Mekanism faces double-booked the same input slots");
 			h.succeed();
 		});
