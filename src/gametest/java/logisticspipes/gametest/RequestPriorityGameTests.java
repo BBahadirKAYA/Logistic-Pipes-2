@@ -191,7 +191,7 @@ public class RequestPriorityGameTests {
 					success = RequestTree.request(stack(Items.DIAMOND, 1), (IRequestItems) request, null, null);
 				}
 			} finally {
-				for (var p : network) p.setEnabled(false);
+				source.setEnabled(false);
 			}
 			helper.assertTrue(success, "real nested request could not be planned");
 			LogisticsItemOrder upper = null, deep = null, direct = null;
@@ -244,12 +244,13 @@ public class RequestPriorityGameTests {
 			var upper = source.getItemOrderManager().addOrder(stack(Items.RAW_IRON, 8), (IRequestItems) upperTarget, ResourceType.PROVIDER, null);
 			var lower = other.getItemOrderManager().addOrder(stack(Items.RAW_IRON, 8), (IRequestItems) lowerTarget, ResourceType.PROVIDER, null);
 			group.register(upper, 1); group.register(lower, 3);
-			helper.assertTrue(source.getLogisticsModule().sendStack(upper.getResource().stack, 8, upperTarget.getRouterId(), null) == 0, "upper provider sent reserved material");
+			helper.assertTrue(upper.canSend(), "full lower machine reserves material it cannot accept");
 			helper.assertTrue(stock.getItem(0).getCount() == 8, "upper stock extracted");
 			helper.assertTrue(other.getLogisticsModule().sendStack(lower.getResource().stack, 8, lowerTarget.getRouterId(), null) == 0, "lower sent into full machine");
 			furnace.removeItem(0, 3);
+			helper.assertFalse(upper.canSend(), "higher ready input lost depth priority");
 			helper.assertTrue(other.getLogisticsModule().sendStack(lower.getResource().stack, 8, lowerTarget.getRouterId(), null) == 3, "lower did not respect partial capacity");
-			helper.assertTrue(lower.getAmount() == 5 && !upper.canSend(), "partial send released upper");
+			helper.assertTrue(lower.getAmount() == 5 && upper.canSend(), "queued inputs filling the lower machine still block other destinations");
 			furnace.removeItem(0, 5);
 			helper.assertTrue(other.getLogisticsModule().sendStack(lower.getResource().stack, 8, lowerTarget.getRouterId(), null) == 5, "queued count not subtracted correctly");
 			helper.assertTrue(upper.canSend(), "upper waits for arrival/production");
@@ -361,9 +362,9 @@ public class RequestPriorityGameTests {
 			helper.assertTrue(logisticspipes.logistics.LogisticsManager.getActiveDeliveryLimit(new ItemStack(Items.REDSTONE), low.getRouter(), null) == 0, "producer input should be full");
 			helper.assertTrue(logisticspipes.logistics.LogisticsManager.getActiveDeliveryLimit(new ItemStack(Items.SHIELD), high.getRouter(), null) == 0, "consumer should be full of non-stackable intermediates");
 			helper.assertTrue(highInput.canSend(), "shared ingredient cannot drain blocked downstream consumer");
-			// If the producer can drain normally, strict lower-stage priority returns.
+			// Output room alone cannot prove that the producer has its missing inputs.
 			highTable.inv.setItem(17, ItemStack.EMPTY);
-			helper.assertFalse(highInput.canSend(), "relaxed priority without a capacity-blocked output");
+			helper.assertTrue(highInput.canSend(), "output room reintroduced input deadlock while producer input is full");
 			highTable.inv.setItem(17, new ItemStack(Items.SHIELD));
 			// Manually drive provider under no-energy mode; crafting uses its own
 			// real ticks and the table's configured zero test power cost below.

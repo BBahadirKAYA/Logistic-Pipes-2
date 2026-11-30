@@ -479,7 +479,7 @@ public class CraftingBatchGameTests {
 	 * progresses. It must not veto the lower consumer that can drain steel.
 	 */
 	@GameTest(template = "empty", timeoutTicks = 100)
-	public static void blockedIntermediateTierCannotVetoDeepestConsumerRelief(GameTestHelper h) {
+	public static void readyIntermediateTierPrecedesLowerInputsWhenDeepestIsFull(GameTestHelper h) {
 		var f = fixture(h, LPRegistries.CRAFTER.get(), LPItems.pipeCrafting.get());
 		table(f).matrix.setItem(0, new ItemStack(Items.IRON_INGOT));
 		f.inventory().setItem(0, new ItemStack(Items.IRON_INGOT, 64));
@@ -501,10 +501,14 @@ public class CraftingBatchGameTests {
 			var output = f.target().getItemOrderManager().addOrder(stack(Items.SHIELD, 64), (IRequestItems) consumer, ResourceType.CRAFTING, null);
 			output.setCraftingBatchPlan(consumePlan); group.register(output, 8, f.target().getRouterId());
 			h.assertTrue(limit(middleTarget, middle.getCraftingBatchPlan(), Items.IRON_INGOT) > 0, "middle branch must have spare physical input room");
-			h.assertFalse(middle.canSend(), "unrelated intermediate branch bypasses deepest input");
+			h.assertTrue(middle.canSend(), "full deepest tier blocks a ready intermediate tier");
+			h.assertFalse(relief.canSend(), "lower tier bypasses ready intermediate tier");
+			((Container) h.getBlockEntity(middlePos)).setItem(0, new ItemStack(Items.IRON_INGOT, 64));
 			h.assertTrue(relief.canSend(), "blocked middle tier vetoes consumer that can drain deepest tier");
 			for (int i = 8; i < 18; i++) consumerTable.inv.setItem(i, ItemStack.EMPTY);
-			h.assertFalse(relief.canSend(), "normal deepest-first priority not restored when the output can drain");
+			h.assertTrue(relief.canSend(), "output room alone must not block missing inputs");
+			f.inventory().setItem(0, ItemStack.EMPTY);
+			h.assertFalse(relief.canSend(), "deepest input does not regain priority when it has room");
 			h.succeed();
 		});
 	}
@@ -560,9 +564,11 @@ public class CraftingBatchGameTests {
 			siblingOutput.setCraftingBatchPlan(endPlan); group.register(siblingOutput, 3, sibling.getRouterId());
 			h.assertTrue(limit(end, endPlan, Items.GOLD_INGOT) > 0, "downstream fixture must have room");
 			h.assertTrue(candidate.canSend(), "missing sibling producer is blocked by a full shared-material branch");
-			end.setEnabled(false); h.assertFalse(candidate.canSend(), "disabled consumer permits dependency relief"); end.setEnabled(true);
+			end.setEnabled(false); h.assertTrue(candidate.canSend(), "disabled downstream machine blocks an independent input buffer"); end.setEnabled(true);
 			for (int i = 0; i < 18; i++) midTable.inv.setItem(i, ItemStack.EMPTY);
-			h.assertFalse(candidate.canSend(), "ordinary deepest-first priority lost after first output can drain");
+			h.assertTrue(candidate.canSend(), "output room incorrectly reserves a full input buffer");
+			f.inventory().setItem(0, ItemStack.EMPTY);
+			h.assertFalse(candidate.canSend(), "ready deepest input lost priority");
 			h.succeed();
 		});
 	}
@@ -613,6 +619,60 @@ public class CraftingBatchGameTests {
 				h.assertTrue(stock.isEmpty(), "base materials remain after completed request");
 				for (var p : List.of(low, mid, sibling, wrapper, end, source)) h.assertTrue(p.getItemOrderManager().size() == 0, "pending orders remain");
 				for (var table : List.of(lowTable, midTable, siblingTable, wrapperTable, endTable)) h.assertTrue(table.inv.isEmpty(), "surplus remains in a crafting table");
+			});
+		});
+	}
+
+	/** Live regression: the cube already has its redstone, but its pending
+	 * one-set order still vetoed redstone for the tablet it was waiting for.
+	 * The cube output has plenty of room: output backpressure traversal misses it.
+	 */
+	@GameTest(template = "empty", timeoutTicks = 1200)
+	public static void fulfilledDeeperInputCannotBlockItsMissingIntermediate(GameTestHelper h) {
+		var lowPos = new BlockPos(0, 3, 1); var highPos = new BlockPos(2, 3, 1); var sourcePos = new BlockPos(4, 3, 1);
+		var low = (PipeItemsCraftingLogistics) pipe(h, lowPos, LPItems.pipeCrafting.get());
+		var high = (PipeItemsCraftingLogistics) pipe(h, highPos, LPItems.pipeCrafting.get());
+		var source = (PipeItemsProviderLogistics) pipe(h, sourcePos, LPItems.pipeProvider.get());
+		var sink = pipe(h, new BlockPos(2, 3, 3), LPItems.pipeRequest.get());
+		var network = new ArrayList<CoreRoutedPipe>(List.of(low, high, source, sink));
+		for (var pos : List.of(new BlockPos(1, 3, 1), new BlockPos(3, 3, 1), new BlockPos(2, 3, 2))) network.add(pipe(h, pos, LPItems.pipeBasic.get()));
+		h.setBlock(lowPos.below(), LPRegistries.CRAFTER.get()); h.setBlock(highPos.below(), LPRegistries.CRAFTER.get());
+		h.setBlock(sourcePos.below(), Blocks.BARREL); h.setBlock(new BlockPos(2, 2, 3), Blocks.BARREL);
+		h.setBlock(new BlockPos(1, 3, 2), LPBlocks.powerJunction.get()); h.setBlock(new BlockPos(1, 3, 3), LPRegistries.CREATIVE_POWER_SOURCE.get());
+		var lowTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(lowPos.below());
+		var highTable = (LogisticsCraftingTableTileEntity) h.getBlockEntity(highPos.below());
+		var stock = (BarrelBlockEntity) h.getBlockEntity(sourcePos.below());
+		var result = (BarrelBlockEntity) h.getBlockEntity(new BlockPos(2, 2, 3));
+		stock.setItem(0, new ItemStack(Items.REDSTONE, 3)); stock.setItem(1, new ItemStack(Items.GOLD_INGOT, 2));
+		lowTable.matrix.setItem(0, new ItemStack(Items.REDSTONE)); lowTable.matrix.setItem(1, new ItemStack(Items.GOLD_INGOT));
+		highTable.matrix.setItem(0, new ItemStack(Items.REDSTONE)); highTable.matrix.setItem(1, new ItemStack(Items.SHIELD)); highTable.inv.setItem(0, new ItemStack(Items.REDSTONE));
+		low.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE)); low.getDummyInventory().setItem(1, new ItemStack(Items.GOLD_INGOT)); low.getDummyInventory().setItem(9, new ItemStack(Items.SHIELD));
+		high.getDummyInventory().setItem(0, new ItemStack(Items.REDSTONE)); high.getDummyInventory().setItem(1, new ItemStack(Items.SHIELD)); high.getDummyInventory().setItem(9, new ItemStack(Items.DIAMOND));
+		for (var p : network) p.setEnabled(false);
+		h.runAfterDelay(35, () -> {
+			for (var p : network) p.setEnabled(true);
+			for (int pass = 0; pass < 4; pass++) for (var p : network) p.getRouter().update(true, p);
+			var lowTemplate = new ItemCraftingTemplate(stack(Items.SHIELD, 1), (ICraftItems) low, 0);
+			lowTemplate.addRequirement(new ItemResource(stack(Items.REDSTONE, 1), (IRequestItems) low), null);
+			lowTemplate.addRequirement(new ItemResource(stack(Items.GOLD_INGOT, 1), (IRequestItems) low), null);
+			var lowPlan = CraftingBatchPlan.create(lowTemplate, 2);
+			var highTemplate = new ItemCraftingTemplate(stack(Items.DIAMOND, 1), (ICraftItems) high, 0);
+			highTemplate.addRequirement(new ItemResource(stack(Items.REDSTONE, 1), (IRequestItems) high), null);
+			highTemplate.addRequirement(new ItemResource(stack(Items.SHIELD, 1), (IRequestItems) high), null);
+			var highPlan = CraftingBatchPlan.create(highTemplate, 1);
+			var group = new logisticspipes.routing.order.RequestOrderPriority();
+			var deep = order(source, high, Items.REDSTONE, 1, highPlan); group.register(deep, 5, source.getRouterId());
+			var input = order(source, low, Items.REDSTONE, 2, lowPlan); group.register(input, 4, source.getRouterId());
+			var gold = order(source, low, Items.GOLD_INGOT, 2, lowPlan); group.register(gold, 4, source.getRouterId());
+			var intermediate = low.getItemOrderManager().addOrder(stack(Items.SHIELD, 2), (IRequestItems) high, ResourceType.CRAFTING, null);
+			intermediate.setCraftingBatchPlan(highPlan); group.register(intermediate, 5, low.getRouterId());
+			var output = high.getItemOrderManager().addOrder(stack(Items.DIAMOND, 2), (IRequestItems) sink, ResourceType.CRAFTING, null); group.register(output, 0, high.getRouterId());
+			h.assertTrue(limit(high, highPlan, Items.REDSTONE) == 0 && limit(high, highPlan, Items.SHIELD) > 0, "cube needs an intermediate, not more redstone");
+			h.assertTrue(input.canSend(), "fulfilled deeper input blocks its own missing intermediate");
+			h.succeedWhen(() -> {
+				h.assertTrue(count(result, Items.DIAMOND) == 2, "redstone/tablet/cube cycle did not complete");
+				h.assertTrue(stock.isEmpty() && lowTable.inv.isEmpty() && highTable.inv.isEmpty(), "materials duplicated or left over");
+				for (var p : List.of(low, high, source)) h.assertTrue(p.getItemOrderManager().size() == 0, "unfinished orders remain");
 			});
 		});
 	}
