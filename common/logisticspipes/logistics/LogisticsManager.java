@@ -158,6 +158,11 @@ public class LogisticsManager implements ILogisticsManager {
 
 	public static int getActiveDeliveryLimit(@Nonnull ItemStack stack, @Nonnull IRouter destination,
 			IAdditionalTargetInformation targetInfo, logisticspipes.request.CraftingBatchPlan batchPlan) {
+		return getActiveDeliveryLimit(stack, destination, targetInfo, batchPlan, false);
+	}
+
+	public static int getActiveDeliveryLimit(@Nonnull ItemStack stack, @Nonnull IRouter destination,
+			IAdditionalTargetInformation targetInfo, logisticspipes.request.CraftingBatchPlan batchPlan, boolean forPriority) {
 		LogisticsModule module = destination.getLogisticsModule();
 		CoreRoutedPipe pipe = destination.getPipe();
 		if (pipe == null || !pipe.isEnabled()) return 0;
@@ -175,7 +180,7 @@ public class LogisticsManager implements ILogisticsManager {
 			int physical = reply == null ? 0 : Math.max(0, reply.maxNumberOfItems);
 			if (physical == 0) return 0;
 			if (batchPlan != null) {
-				int batchLimit = batchPlan.getDeliveryLimit(stack, module, targetInfo);
+				int batchLimit = batchPlan.getDeliveryLimit(stack, module, targetInfo, forPriority);
 				if (batchLimit >= 0) return Math.min(physical, batchLimit);
 			}
 			// Special inventory adapters without a Forge view retain conservative

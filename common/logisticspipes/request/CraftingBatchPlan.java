@@ -129,6 +129,10 @@ public final class CraftingBatchPlan {
 
 	/** -1 means a special inventory has no Forge item-handler view; keep its legacy policy. */
 	public int getDeliveryLimit(ItemStack stack, LogisticsModule destination, IAdditionalTargetInformation info) {
+		return getDeliveryLimit(stack, destination, info, false);
+	}
+
+	public int getDeliveryLimit(ItemStack stack, LogisticsModule destination, IAdditionalTargetInformation info, boolean forPriority) {
 		ItemIdentifier item = ItemIdentifier.get(stack);
 		int candidate = -1;
 		for (int i = 0; i < ingredients.size(); i++) {
@@ -168,11 +172,16 @@ public final class CraftingBatchPlan {
 				if (!base.insert(reservation.getKey().makeNormalStack(reservation.getValue()), owners, access)) return 0;
 			}
 		}
+		// A supplied request may accept other independent work, but must not
+		// veto producers of its missing intermediates in the same request tree.
+		if (forPriority && missing(base, accesses, batchLimit)[candidate] == 0) return 0;
 		// One ingredient cannot crowd out another recipe input. Fill its real
 		// accessible space, including shared in-flight reservations, rather than
 		// imposing a tiny batch window on parallel factories.
 		if (ingredients.size() == 1) {
-			int low = 0, high = Math.min(stack.getMaxStackSize(), missing(base, accesses, batchLimit)[0]);
+			// Remaining source orders already cap the shipment. Stock belonging to
+			// other small requests must reserve space, not satisfy this request too.
+			int low = 0, high = stack.getMaxStackSize();
 			while (low < high) {
 				int amount = low + (high - low + 1) / 2;
 				if (base.copy().insert(item.makeNormalStack(amount), owners(accesses.get(destination)), accesses.get(destination))) low = amount;
@@ -182,7 +191,12 @@ public final class CraftingBatchPlan {
 		}
 		// Complete-set fit is monotone in the set count. Binary search avoids
 		// scanning a large request one set at a time on every sender tick.
-		int low = 0, high = batchLimit;
+		// Physical storage bounds the rolling window across independent requests.
+		// Source orders cap actual extraction; requestedSets is only one tree's
+		// demand and must not serialize other trees sharing this inventory.
+		long total = 0;
+		for (Slot slot : base.slots) total += slot.handler.getSlotLimit(slot.index);
+		int low = 0, high = (int) Math.min(Integer.MAX_VALUE, total);
 		while (low < high) {
 			int batches = low + (int) (((long) high - low + 1) / 2);
 			if (fits(base, accesses, candidate, destination, item, stack.getMaxStackSize(), batches)) low = batches;

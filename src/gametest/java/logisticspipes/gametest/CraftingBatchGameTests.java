@@ -107,21 +107,99 @@ public class CraftingBatchGameTests {
 		} finally { Configs.LOGISTICS_POWER_USAGE_DISABLED = previous; }
 	}
 
+
+	@GameTest(template = "empty", timeoutTicks = 80)
+	public static void smallIndependentRequestsFillFactoryTogether(GameTestHelper h) {
+		checkSmallIndependentRequests(h, "ultimate_smelting_factory", Items.RAW_IRON);
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 80)
+	public static void smallIndependentRequestsFillInfusingFactoryTogether(GameTestHelper h) {
+		checkSmallIndependentRequests(h, "ultimate_infusing_factory", Items.IRON_INGOT);
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 80)
+	public static void smallIndependentRequestsFillInfuserTogether(GameTestHelper h) {
+		checkSmallIndependentRequests(h, "metallurgic_infuser", Items.IRON_INGOT);
+	}
+
+	private static void checkSmallIndependentRequests(GameTestHelper h, String machineName, Item ingredient) {
+		var machine = net.minecraftforge.registries.ForgeRegistries.BLOCKS.getValue(
+				new net.minecraft.resources.ResourceLocation("mekanism", machineName));
+		h.assertTrue(machine != null && machine != Blocks.AIR, "Mekanism factory required");
+		h.setBlock(TABLE, machine);
+		var target = pipe(h, TABLE.above(), LPItems.pipeCrafting.get());
+		var source = (PipeItemsProviderLogistics) pipe(h, FIRST, LPItems.pipeProvider.get());
+		source.setEnabled(false);
+		h.setBlock(FIRST.below(), Blocks.BARREL);
+		var stock = (Container) h.getBlockEntity(FIRST.below());
+		for (int slot = 0; slot < stock.getContainerSize(); slot++) stock.setItem(slot, new ItemStack(ingredient, 64));
+		h.runAfterDelay(10, () -> {
+			var input = h.getBlockEntity(TABLE).getCapability(net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER, net.minecraft.core.Direction.UP).orElseThrow(() -> new IllegalStateException("missing item handler"));
+			int capacity = 0;
+			for (int slot = 0; slot < input.getSlots(); slot++) capacity += 64 - input.insertItem(slot, new ItemStack(ingredient, 64), true).getCount();
+			h.assertTrue(capacity >= (machineName.endsWith("factory") ? 9 * 64 : 64), "ultimate factory input slots missing");
+			for (int n = 0; n < capacity; n++) {
+				var template = new ItemCraftingTemplate(stack(Items.IRON_INGOT, 1), (ICraftItems) target, 0);
+				template.addRequirement(new ItemResource(stack(ingredient, 1), (IRequestItems) target), null);
+				var plan = CraftingBatchPlan.create(template, 1);
+				var pending = order(source, target, ingredient, 1, plan);
+				h.assertTrue(send(source, pending) == 1 && pending.getAmount() == 0,
+						"independent one-item order serialized behind unrelated stock at " + n);
+			}
+			h.assertTrue(target.countOnRoute(ItemIdentifier.get(new ItemStack(ingredient))) == capacity,
+					"small orders were lost or reservations were duplicated");
+			var extra = order(source, target, ingredient, 1, plan(target, stack(ingredient, 1)));
+			h.assertTrue(send(source, extra) == 0 && extra.getAmount() == 1, "full factory overbooked");
+			int remaining = 0;
+			for (int slot = 0; slot < stock.getContainerSize(); slot++) remaining += stock.getItem(slot).getCount();
+			h.assertTrue(remaining == stock.getContainerSize() * 64 - capacity, "source extraction exceeded requested quantities");
+			h.succeed();
+		});
+	}
+
+	@GameTest(template = "empty", timeoutTicks = 100)
+	public static void independentMultiInputRequestsFillCraftingStorage(GameTestHelper h) {
+		var f = fixture(h, LPRegistries.CRAFTER.get(), LPItems.pipeCrafting.get()); tabletMatrix(f);
+		for (int slot = 0; slot < 9; slot++) f.firstStock().setItem(slot, new ItemStack(Items.REDSTONE, 64));
+		for (int slot = 0; slot < 6; slot++) f.secondStock().setItem(slot, new ItemStack(Items.GOLD_INGOT, 64));
+		for (int slot = 6; slot < 10; slot++) f.secondStock().setItem(slot, new ItemStack(Items.IRON_INGOT, 64));
+		h.runAfterDelay(10, () -> {
+			for (int n = 0; n < 128; n++) {
+				var template = new ItemCraftingTemplate(stack(Items.DIAMOND, 1), (ICraftItems) f.target(), 0);
+				for (var input : List.of(stack(Items.REDSTONE, 4), stack(Items.GOLD_INGOT, 3), stack(Items.IRON_INGOT, 2)))
+					template.addRequirement(new ItemResource(input, (IRequestItems) f.target()), null);
+				var plan = CraftingBatchPlan.create(template, 1);
+				for (var input : List.of(stack(Items.REDSTONE, 4), stack(Items.GOLD_INGOT, 3), stack(Items.IRON_INGOT, 2))) {
+					var source = input.getItem().equals(stack(Items.REDSTONE, 1).getItem()) ? f.first() : f.second();
+					var pending = order(source, f.target(), input.getItem().makeNormalStack(1).getItem(), input.getStackSize(), plan);
+					h.assertTrue(send(source, pending) == input.getStackSize() && pending.getAmount() == 0,
+							"small multi-input request stalled at set " + n);
+				}
+			}
+			var plan = tabletPlan(f.target());
+			for (var item : List.of(Items.REDSTONE, Items.GOLD_INGOT, Items.IRON_INGOT))
+				h.assertTrue(limit(f.target(), plan, item) == 0, "full crafting storage overbooked");
+			h.succeed();
+		});
+	}
+
 	@GameTest(template = "empty", timeoutTicks = 80)
 	public static void providersShareRecipeRatiosAndInFlightReservations(GameTestHelper h) {
 		var f = fixture(h, LPRegistries.CRAFTER.get(), LPItems.pipeCrafting.get()); tabletMatrix(f);
 		h.runAfterDelay(10, () -> {
 			var a = tabletPlan(f.target()); var b = tabletPlan(f.target());
-			var goldA = order(f.first(), f.target(), Items.GOLD_INGOT, 128, a);
-			var goldB = order(f.second(), f.target(), Items.GOLD_INGOT, 128, b);
-			h.assertTrue(send(f.first(), goldA) == 24, "gold fills inventory instead of eight recipe sets");
-			h.assertTrue(send(f.second(), goldB) == 0 && f.secondStock().getItem(0).getCount() == 64, "another provider ignores queued gold");
+			f.firstStock().setItem(4, new ItemStack(Items.GOLD_INGOT, 64));
+			f.secondStock().setItem(4, new ItemStack(Items.GOLD_INGOT, 64));
+			var goldA = order(f.first(), f.target(), Items.GOLD_INGOT, 192, a);
+			var goldB = order(f.second(), f.target(), Items.GOLD_INGOT, 192, b);
+			for (int n = 0; n < 3; n++) h.assertTrue(send(f.first(), goldA) == 64 && send(f.second(), goldB) == 64, "capacity-sized gold window lost");
+			h.assertTrue(limit(f.target(), b, Items.GOLD_INGOT) == 0, "gold crowded out other recipe inputs");
 			var iron = order(f.second(), f.target(), Items.IRON_INGOT, 64, b);
 			var redstone = order(f.first(), f.target(), Items.REDSTONE, 64, a);
-			h.assertTrue(send(f.second(), iron) == 16, "reserved future iron space is not available");
-			h.assertTrue(send(f.first(), redstone) == 32, "different in-flight type unnecessarily blocks the complete set");
-			h.assertTrue(f.target().countOnRoute(stack(Items.GOLD_INGOT, 1).getItem()) == 24, "gold reservation changed");
-			h.assertTrue(f.target().countOnRoute(stack(Items.IRON_INGOT, 1).getItem()) == 16, "iron reservation missing");
+			h.assertTrue(send(f.second(), iron) == 64 && send(f.first(), redstone) == 64, "future ingredient slots not reserved");
+			h.assertTrue(f.target().countOnRoute(stack(Items.GOLD_INGOT, 1).getItem()) == 384, "shared gold reservation changed");
+
 			h.succeed();
 		});
 	}
@@ -129,8 +207,9 @@ public class CraftingBatchGameTests {
 	@GameTest(template = "empty", timeoutTicks = 80)
 	public static void consumptionReopensOnlyTheRecipeDeficit(GameTestHelper h) {
 		var f = fixture(h, LPRegistries.CRAFTER.get(), LPItems.pipeCrafting.get()); tabletMatrix(f);
-		f.inventory().setItem(0, new ItemStack(Items.REDSTONE, 32)); f.inventory().setItem(1, new ItemStack(Items.GOLD_INGOT, 24));
-		f.inventory().setItem(3, new ItemStack(Items.IRON_INGOT, 16));
+		for (int slot : new int[]{0, 2, 6, 8, 9, 10, 11, 12}) f.inventory().setItem(slot, new ItemStack(Items.REDSTONE, 64));
+		for (int slot : new int[]{1, 4, 7, 13, 14, 15}) f.inventory().setItem(slot, new ItemStack(Items.GOLD_INGOT, 64));
+		for (int slot : new int[]{3, 5, 16, 17}) f.inventory().setItem(slot, new ItemStack(Items.IRON_INGOT, 64));
 		h.runAfterDelay(10, () -> {
 			var plan = tabletPlan(f.target());
 			h.assertTrue(limit(f.target(), plan, Items.GOLD_INGOT) == 0, "already supplied gold is sent again");
@@ -179,8 +258,9 @@ public class CraftingBatchGameTests {
 		var side = pipe(h, TABLE.east(), LPItems.pipeCrafting.get());
 		h.runAfterDelay(10, () -> {
 			var a = tabletPlan(f.target()); var b = tabletPlan(side);
-			var gold = order(f.first(), f.target(), Items.GOLD_INGOT, 128, a);
-			h.assertTrue(send(f.first(), gold) == 24, "initial recipe budget");
+			for (int slot = 4; slot < 8; slot++) f.firstStock().setItem(slot, new ItemStack(Items.GOLD_INGOT, 64));
+			var gold = order(f.first(), f.target(), Items.GOLD_INGOT, 384, a);
+			for (int n = 0; n < 6; n++) h.assertTrue(send(f.first(), gold) == 64, "initial physical recipe budget");
 			h.assertTrue(limit(side, b, Items.GOLD_INGOT) == 0, "another LP insertion surface double-reserved the same block");
 			h.succeed();
 		});
@@ -193,7 +273,7 @@ public class CraftingBatchGameTests {
 		for (int i : new int[]{1, 4, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17}) f.inventory().setItem(i, new ItemStack(Items.GOLD_INGOT, 64));
 		h.runAfterDelay(10, () -> {
 			var plan = tabletPlan(f.target());
-			h.assertTrue(limit(f.target(), plan, Items.IRON_INGOT) == 16, "legacy surplus blocks the missing alloy-type ingredient");
+			h.assertTrue(limit(f.target(), plan, Items.IRON_INGOT) == 64, "legacy surplus blocks the missing alloy-type ingredient");
 			h.assertTrue(limit(f.target(), plan, Items.GOLD_INGOT) == 0 && limit(f.target(), plan, Items.REDSTONE) == 0, "surplus was replenished");
 			h.succeed();
 		});
@@ -217,7 +297,7 @@ public class CraftingBatchGameTests {
 			var plan = tabletPlan(f.target());
 			var gold = order(f.first(), f.target(), Items.GOLD_INGOT, 128, plan);
 			var iron = order(f.second(), f.target(), Items.IRON_INGOT, 64, plan);
-			h.assertTrue(send(f.first(), gold) == 24 && send(f.second(), iron) == 16, "satellite lost the source recipe or shared reservation");
+			h.assertTrue(send(f.first(), gold) == 64 && send(f.second(), iron) == 64, "satellite lost the source recipe or shared reservation");
 			h.succeed();
 		});
 	}
@@ -239,8 +319,8 @@ public class CraftingBatchGameTests {
 						boolean previous = Configs.LOGISTICS_POWER_USAGE_DISABLED;
 						try { Configs.LOGISTICS_POWER_USAGE_DISABLED = true; module.enabledUpdateEntity(); }
 						finally { Configs.LOGISTICS_POWER_USAGE_DISABLED = previous; }
-						h.assertTrue(order.getAmount() == 104, "crafting sender extracted beyond eight recipe sets");
-						h.assertTrue(f.target().countOnRoute(stack(Items.GOLD_INGOT, 1).getItem()) == 24, "crafting queue reservation");
+						h.assertTrue(order.getAmount() == 64, "crafting sender did not fill available capacity");
+						h.assertTrue(f.target().countOnRoute(stack(Items.GOLD_INGOT, 1).getItem()) == 64, "crafting queue reservation");
 					}).thenSucceed();
 		});
 	}
@@ -400,7 +480,21 @@ public class CraftingBatchGameTests {
 			h.assertTrue(limit(sideTarget, b, Items.IRON_INGOT) == 64, "remaining requested capacity lost");
 			var secondOrder = order(second, sideTarget, Items.IRON_INGOT, 64, b);
 			h.assertTrue(send(second, secondOrder) == 64, "second physical reservation failed");
-			h.assertTrue(limit(sideTarget, b, Items.IRON_INGOT) == 0, "different Mekanism faces double-booked the same input slots");
+			// Fill all physical slots through alternating faces. A plan's requested
+			// sets are not the inventory capacity shared by independent orders.
+			var input = h.getBlockEntity(TABLE).getCapability(net.minecraftforge.common.capabilities.ForgeCapabilities.ITEM_HANDLER, net.minecraft.core.Direction.UP).orElseThrow(() -> new IllegalStateException("missing item handler"));
+			int capacity = 0;
+			for (int slot = 0; slot < input.getSlots(); slot++) capacity += 64 - input.insertItem(slot, new ItemStack(Items.IRON_INGOT, 64), true).getCount();
+			for (int sent = 128; sent < capacity; sent += 64) {
+				boolean useFirst = (sent / 64) % 2 == 0;
+				var sender = useFirst ? first : second;
+				var destination = useFirst ? top : sideTarget;
+				((Container) h.getBlockEntity(useFirst ? FIRST.below() : SECOND.below())).setItem(0, new ItemStack(Items.IRON_INGOT, 64));
+				var next = order(sender, destination, Items.IRON_INGOT, 64, useFirst ? a : b);
+				h.assertTrue(send(sender, next) == 64, "physical capacity lost across insertion faces");
+			}
+			h.assertTrue(limit(top, a, Items.IRON_INGOT) == 0 && limit(sideTarget, b, Items.IRON_INGOT) == 0,
+					"different Mekanism faces double-booked the same input slots");
 			h.succeed();
 		});
 	}
@@ -667,7 +761,7 @@ public class CraftingBatchGameTests {
 			var intermediate = low.getItemOrderManager().addOrder(stack(Items.SHIELD, 2), (IRequestItems) high, ResourceType.CRAFTING, null);
 			intermediate.setCraftingBatchPlan(highPlan); group.register(intermediate, 5, low.getRouterId());
 			var output = high.getItemOrderManager().addOrder(stack(Items.DIAMOND, 2), (IRequestItems) sink, ResourceType.CRAFTING, null); group.register(output, 0, high.getRouterId());
-			h.assertTrue(limit(high, highPlan, Items.REDSTONE) == 0 && limit(high, highPlan, Items.SHIELD) > 0, "cube needs an intermediate, not more redstone");
+			h.assertTrue(LogisticsManager.getActiveDeliveryLimit(new ItemStack(Items.REDSTONE), high.getRouter(), null, highPlan, true) == 0 && limit(high, highPlan, Items.SHIELD) > 0, "cube needs an intermediate, not more redstone");
 			h.assertTrue(input.canSend(), "fulfilled deeper input blocks its own missing intermediate");
 			h.succeedWhen(() -> {
 				h.assertTrue(count(result, Items.DIAMOND) == 2, "redstone/tablet/cube cycle did not complete");

@@ -54,7 +54,7 @@ public final class RequestOrderPriority {
 	private static int capacity(LogisticsItemOrder order) {
 		if (order.getRouter() == null) return Integer.MAX_VALUE;
 		return LogisticsManager.getActiveDeliveryLimit(order.getResource().stack.makeNormalStack(),
-				order.getRouter(), order.getInformation(), order.getCraftingBatchPlan());
+				order.getRouter(), order.getInformation(), order.getCraftingBatchPlan(), true);
 	}
 
 	private static int capacity(LogisticsItemOrder order, Map<Object, Integer> capacities) {
